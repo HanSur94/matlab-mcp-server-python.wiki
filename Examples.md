@@ -1,7 +1,7 @@
 ```markdown
 # Examples
 
-Ready-to-run examples are in the [`examples/`](https://github.com/HanSur94/matlab-mcp-server-python/tree/master/examples) directory. You don't run these directly — ask your AI agent to execute them!
+Ready-to-run examples are in the [`examples/`](https://github.com/HanSur94/matlab-mcp-server-python/tree/master/examples) directory. Don't run these directly — ask your AI agent to execute them!
 
 ## Basic Usage
 
@@ -44,7 +44,7 @@ disp(x);
 
 ### Basic Statistics
 
-> "Calculate statistical properties of random data"
+> "Analyze the distribution of 10,000 random normal samples"
 
 ```matlab
 data = randn(1, 10000);
@@ -57,7 +57,7 @@ fprintf('Max:    %.4f\n', max(data));
 
 ### String Operations
 
-> "Manipulate and analyze text strings"
+> "Reverse and analyze a string"
 
 ```matlab
 name = 'MATLAB MCP Server';
@@ -68,7 +68,7 @@ fprintf('Reversed: %s\n', fliplr(name));
 
 ### Working with Tables
 
-> "Create and analyze a table of data"
+> "Create a table of student records and compute the average score"
 
 ```matlab
 names = {'Alice'; 'Bob'; 'Charlie'; 'Diana'};
@@ -83,7 +83,7 @@ fprintf('Average score: %.1f\n', mean(T.Score));
 
 All figures are automatically converted to interactive Plotly JSON + static PNG.
 
-### Line Plot
+### Simple Line Plot
 
 > "Plot sin(x) from 0 to 2π"
 
@@ -100,7 +100,7 @@ grid on;
 
 ### Multiple Lines
 
-> "Plot sine, cosine, and their product together"
+> "Plot sine, cosine, and their product on the same graph"
 
 ```matlab
 x = linspace(0, 2*pi, 200);
@@ -116,7 +116,7 @@ grid on;
 
 ### Scatter Plot
 
-> "Create a scatter plot showing correlation"
+> "Create a scatter plot showing the correlation between two variables"
 
 ```matlab
 n = 500;
@@ -131,7 +131,7 @@ grid on;
 
 ### Bar Chart
 
-> "Show quarterly revenue data as a bar chart"
+> "Display quarterly revenue as a bar chart"
 
 ```matlab
 categories = {'Q1', 'Q2', 'Q3', 'Q4'};
@@ -146,7 +146,7 @@ grid on;
 
 ### Histogram
 
-> "Plot a histogram of normal distribution samples"
+> "Plot a histogram of 10,000 normally distributed samples"
 
 ```matlab
 data = randn(10000, 1);
@@ -157,7 +157,7 @@ ylabel('Count');
 title('Normal Distribution (10,000 samples)');
 ```
 
-### 3D Surface
+### 3D Surface Plot
 
 > "Show me the peaks function as a 3D surface"
 
@@ -172,7 +172,7 @@ colorbar;
 shading interp;
 ```
 
-### Multiple Subplots
+### Subplots
 
 > "Plot 4 different frequency sine waves in subplots"
 
@@ -192,7 +192,7 @@ sgtitle('Signal Frequencies');
 
 ### Heatmap
 
-> "Visualize a matrix as a heatmap"
+> "Create a random heatmap"
 
 ```matlab
 data = rand(20, 20);
@@ -205,20 +205,19 @@ xlabel('Column'); ylabel('Row');
 
 ## Signal Processing
 
-### FFT Analysis
+### FFT Frequency Analysis
 
 > "Generate a noisy 440Hz signal, compute its FFT, and show both time and frequency domains"
 
 ```matlab
-fs = 8000;                    % Sample rate
-t = 0:1/fs:0.1;              % 100ms duration
-f1 = 440;                     % A4 note
-f2 = 880;                     % A5 note
+fs = 8000;
+t = 0:1/fs:0.1;
+f1 = 440;
+f2 = 880;
 
 signal = sin(2*pi*f1*t) + 0.5*sin(2*pi*f2*t);
 noisy = signal + 0.3*randn(size(t));
 
-% FFT Analysis
 N = length(noisy);
 Y = fft(noisy);
 f = (0:N-1) * fs / N;
@@ -236,9 +235,9 @@ title('Frequency Spectrum');
 xlim([0 2000]);
 ```
 
-### Low-Pass Butterworth Filter
+### Low-Pass Filtering
 
-> "Filter a noisy signal using a Butterworth filter" (requires Signal Processing Toolbox)
+> "Filter a noisy signal with a Butterworth filter (requires Signal Processing Toolbox)"
 
 ```matlab
 fs = 8000;
@@ -259,9 +258,9 @@ plot(t*1000, filtered); title('Filtered Signal');
 xlabel('Time (ms)');
 ```
 
-### Spectrogram
+### Spectrogram (Time-Frequency Analysis)
 
-> "Visualize how frequency content changes over time in a chirp signal" (requires Signal Processing Toolbox)
+> "Create a spectrogram of a chirp signal that sweeps from 100 Hz to 2000 Hz"
 
 ```matlab
 fs = 8000;
@@ -278,7 +277,7 @@ colorbar;
 
 ## Long-Running Jobs (Async)
 
-Jobs that exceed `sync_timeout` are automatically promoted to async. Use `mcp_progress()` to report progress.
+Jobs that exceed `sync_timeout` (default 30s) are automatically promoted to async. Use `mcp_progress()` to report progress. The agent gets a job ID immediately and can poll for updates.
 
 ### Monte Carlo Pi Estimation
 
@@ -303,9 +302,14 @@ pi_estimate = 4 * inside / n;
 fprintf('Pi estimate: %.6f (error: %.6f)\n', pi_estimate, abs(pi - pi_estimate));
 ```
 
+The agent receives progress updates:
+- "Processed 100000/1000000 trials — 10%"
+- "Processed 500000/1000000 trials — 50%"
+- ...until complete
+
 ### Large Matrix Computation
 
-> "Compute the SVD of a large matrix"
+> "Create a 5000x5000 random matrix and compute its SVD"
 
 ```matlab
 n = 5000;
@@ -318,9 +322,9 @@ disp(diag(S(1:5, 1:5))');
 fprintf('Condition number: %.2e\n', cond(A));
 ```
 
-### Iterative Solver with Progress
+### Iterative Solver with Progress Monitoring
 
-> "Solve a large linear system using the Jacobi iterative method with progress updates"
+> "Solve a linear system using Jacobi iteration and report progress"
 
 ```matlab
 n = 1000;
@@ -347,11 +351,6 @@ for iter = 1:max_iter
 end
 fprintf('Residual norm: %.2e\n', norm(A*x - b));
 ```
-
-The agent gets a job ID immediately and can poll progress:
-- "Processed 100000/1000000 trials — 10%"
-- "Processed 500000/1000000 trials — 50%"
-- ...until complete.
 
 ## File Reading
 
