@@ -1,6 +1,6 @@
 # MCP Tools Reference
 
-The server exposes 21 built-in tools plus any custom tools defined in your `custom_tools.yaml`.
+The server exposes 20 built-in tools plus any custom tools defined in your `custom_tools.yaml`.
 
 ## Execution & Workspace
 
@@ -13,25 +13,16 @@ Execute MATLAB code in the session's engine.
 | `code` | string | yes | MATLAB code to execute |
 
 **Behavior:**
-- Runs synchronously if it completes within `sync_timeout` (default 30s)
-- Auto-promotes to async if it exceeds the timeout
-- Returns inline result for sync, or `job_id` for async
+- Runs asynchronously and returns a `job_id` for tracking
+- Returns a result dict with status, job_id, output, variables, etc.
+- Use `get_job_status` to monitor progress and `get_job_result` to retrieve the final result
 
-**Example response (sync):**
-```json
-{
-  "status": "completed",
-  "output": "ans =\n    15",
-  "execution_time": 0.23
-}
-```
-
-**Example response (async promotion):**
+**Example response:**
 ```json
 {
   "status": "running",
   "job_id": "abc123-def456",
-  "message": "Job promoted to async execution"
+  "message": "Code execution started"
 }
 ```
 
@@ -43,6 +34,10 @@ Lint MATLAB code using `checkcode`/`mlint`.
 |-----------|------|----------|-------------|
 | `code` | string | yes | MATLAB code to check |
 
+**Behavior:**
+- Writes the code to a temporary file and runs `mcp_checkcode()` on it
+- Returns a list of issues with line, column, message, and severity
+
 **Example response:**
 ```json
 {
@@ -52,9 +47,15 @@ Lint MATLAB code using `checkcode`/`mlint`.
       "column": 5,
       "message": "Variable 'x' might be unused",
       "severity": "warning"
+    },
+    {
+      "line": 7,
+      "column": 10,
+      "message": "Missing semicolon",
+      "severity": "info"
     }
   ],
-  "summary": "1 warning(s), 0 error(s)"
+  "summary": "1 warning(s), 1 info(s)"
 }
 ```
 
@@ -66,13 +67,28 @@ Get variables in the current MATLAB workspace.
 |-----------|------|----------|-------------|
 | (none) | — | — | — |
 
-Returns the output of MATLAB's `whos` command, listing all variables with their sizes, classes, and memory usage.
+**Behavior:**
+- Runs `whos` in MATLAB and returns workspace variable information
+- Includes variable names, sizes, bytes, and class types
 
 **Example response:**
 ```json
 {
-  "output": "  Name      Size            Bytes  Class     Attributes\n\n  A         3x3                72  double\n  B         1x5               120  double",
-  "execution_time": 0.05
+  "variables": [
+    {
+      "name": "x",
+      "size": "1x100",
+      "bytes": 800,
+      "class": "double"
+    },
+    {
+      "name": "data",
+      "size": "10x10",
+      "bytes": 800,
+      "class": "double"
+    }
+  ],
+  "total_bytes": 1600
 }
 ```
 
@@ -80,56 +96,82 @@ Returns the output of MATLAB's `whos` command, listing all variables with their 
 
 ### `get_job_status`
 
-Get status and progress of a running job.
+Get the status and progress of a MATLAB execution job.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `job_id` | string | yes | Job ID from `execute_code` |
 
+**Behavior:**
+- Returns status, timing info, and optional progress for running jobs
+- Progress is read from a `.progress` file if the job supports it
+- Useful for long-running computations
+
 **Example response:**
 ```json
 {
-  "job_id": "abc123",
+  "job_id": "abc123-def456",
   "status": "running",
   "progress": 65.0,
-  "message": "Trial 650000/1000000",
-  "elapsed_seconds": 120.5
+  "message": "Processing trial 650000/1000000",
+  "elapsed_seconds": 120.5,
+  "started_at": "2024-01-15T10:30:00Z"
 }
 ```
 
 ### `get_job_result`
 
-Get the full result of a completed job.
+Get the full result of a completed MATLAB execution job.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `job_id` | string | yes | Job ID |
 
-**Example response:**
+**Behavior:**
+- Returns the complete result dict for completed jobs
+- Returns the error dict and error message for failed jobs
+- Only available after the job has finished executing
+
+**Example response (success):**
 ```json
 {
-  "job_id": "abc123",
   "status": "completed",
-  "output": "ans =\n    42",
+  "job_id": "abc123-def456",
+  "output": "ans =\n    1250000",
+  "execution_time": 245.32,
   "variables": {
-    "x": {"class": "double", "size": "1x1", "value": 42}
-  },
-  "execution_time": 2.45
+    "result": "1x1 double"
+  }
+}
+```
+
+**Example response (failure):**
+```json
+{
+  "status": "failed",
+  "job_id": "abc123-def456",
+  "error": "Undefined function or variable 'undefined_var'",
+  "execution_time": 2.15
 }
 ```
 
 ### `cancel_job`
 
-Cancel a pending or running job.
+Cancel a pending or running MATLAB execution job.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `job_id` | string | yes | Job ID |
 
+**Behavior:**
+- Attempts to cancel the underlying MATLAB future
+- Marks the job as cancelled in the job tracker
+- Returns success or error status
+
 **Example response:**
 ```json
 {
-  "job_id": "abc123",
+  "job_id": "abc123-def456",
   "status": "cancelled",
   "message": "Job cancelled successfully"
 }
@@ -137,30 +179,35 @@ Cancel a pending or running job.
 
 ### `list_jobs`
 
-List all jobs in the current session.
+List all jobs for the current session.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | (none) | — | — | — |
+
+**Behavior:**
+- Returns a list of job summaries including status and timing
+- Includes all jobs (running, completed, failed, cancelled)
 
 **Example response:**
 ```json
 {
   "jobs": [
     {
-      "job_id": "abc123",
-      "status": "completed",
-      "created_at": "2024-01-15T10:30:00Z",
-      "completed_at": "2024-01-15T10:30:02Z",
-      "execution_time": 2.45
+      "job_id": "abc123-def456",
+      "status": "running",
+      "elapsed_seconds": 120.5,
+      "started_at": "2024-01-15T10:30:00Z"
     },
     {
-      "job_id": "def456",
-      "status": "running",
-      "created_at": "2024-01-15T10:31:00Z",
-      "progress": 42.5
+      "job_id": "xyz789-uvw456",
+      "status": "completed",
+      "elapsed_seconds": 45.2,
+      "started_at": "2024-01-15T10:20:00Z",
+      "completed_at": "2024-01-15T10:20:45Z"
     }
-  ]
+  ],
+  "total_count": 2
 }
 ```
 
@@ -168,11 +215,16 @@ List all jobs in the current session.
 
 ### `list_toolboxes`
 
-List available MATLAB toolboxes (filtered by configuration).
+List available MATLAB toolboxes.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | (none) | — | — | — |
+
+**Behavior:**
+- Runs `ver` in MATLAB and returns the output
+- Includes toolbox names, versions, and configuration info
+- Shows only toolboxes available in your MATLAB installation
 
 **Example response:**
 ```json
@@ -184,30 +236,35 @@ List available MATLAB toolboxes (filtered by configuration).
     },
     {
       "name": "Signal Processing Toolbox",
-      "version": "9.2"
+      "version": "9.1"
     },
     {
       "name": "Statistics and Machine Learning Toolbox",
       "version": "12.4"
     }
   ],
-  "output": "MATLAB Version 9.14.0.2206818 (R2023b) Update 3..."
+  "matlab_version": "R2023b"
 }
 ```
 
 ### `list_functions`
 
-List functions in a specific toolbox.
+List functions in a MATLAB toolbox.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `toolbox_name` | string | yes | Name of the toolbox |
 
+**Behavior:**
+- Runs `help <toolbox_name>` in MATLAB and returns the output
+- Returns function categories and function names for the specified toolbox
+
 **Example response:**
 ```json
 {
   "toolbox_name": "Signal Processing Toolbox",
-  "output": "Signal Processing Toolbox\n\nFiltering\n  butter           - Butterworth filter design\n  cheby1           - Chebyshev Type I filter design\n  fir1             - Window-based FIR filter design\n..."
+  "output": "Signal Processing Toolbox\n\nSignal analysis.\n  butter      - Butterworth analog and digital filter design\n  fft         - Fast Fourier transform\n  filter      - 1-D digital filter\n  ...\n",
+  "status": "success"
 }
 ```
 
@@ -217,13 +274,18 @@ Get MATLAB help text for any function.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `function_name` | string | yes | Name of the function |
+| `function_name` | string | yes | Name of the MATLAB function |
+
+**Behavior:**
+- Runs `help <function_name>` in MATLAB and returns the documentation
+- Returns the full help text including syntax, description, and examples
 
 **Example response:**
 ```json
 {
   "function_name": "fft",
-  "output": " FFT   Fast Fourier transform.\n    FFT(X) is the discrete Fourier transform of vector X.\n    FFT(X,N) pads (or truncates) X to length N before transforming.\n    FFT(X,[],DIM) or FFT(X,N,DIM) applies the FFT operation across\n    the dimension DIM of X.\n    For length N input vector x, FFT computes DFT as\n    Y(k) = sum_{j=1}^{N} x(j)*exp(-2*pi*i*(j-1)*(k-1)/N), 1 <= k <= N.\n    (MATLAB uses the convention that both sequences are indexed\n    starting from 1 rather than 0.)\n    See also IFFT, FFT2, FFTN, FFTSHIFT."
+  "help_text": "fft Fast Fourier transform\n\n   Y = fft(X) computes the discrete Fourier transform of X.\n   If X is a matrix, fft computes the FFT of each column of X.\n   ...\n",
+  "status": "success"
 }
 ```
 
@@ -238,13 +300,18 @@ Upload a data file to the session's temporary directory.
 | `filename` | string | yes | Name of the file to create |
 | `content_base64` | string | yes | Base64-encoded file content |
 
+**Behavior:**
+- Decodes the base64 content and writes it to the session temp directory
+- The file can then be accessed from MATLAB code using the temp directory path
+- Useful for uploading CSV, JSON, MAT, or other data files
+
 **Example response:**
 ```json
 {
   "filename": "data.csv",
-  "path": "/tmp/session_abc123/data.csv",
-  "size_bytes": 1024,
-  "message": "File uploaded successfully"
+  "path": "/tmp/matlab_session_abc123/data.csv",
+  "size_bytes": 2048,
+  "status": "uploaded"
 }
 ```
 
@@ -256,10 +323,15 @@ Delete a file from the session's temporary directory.
 |-----------|------|----------|-------------|
 | `filename` | string | yes | Name of the file to delete |
 
+**Behavior:**
+- Only files in the session temp directory can be deleted
+- Returns success or error if file doesn't exist
+
 **Example response:**
 ```json
 {
   "filename": "data.csv",
+  "status": "deleted",
   "message": "File deleted successfully"
 }
 ```
@@ -272,26 +344,28 @@ List files in the session's temporary directory.
 |-----------|------|----------|-------------|
 | (none) | — | — | — |
 
+**Behavior:**
+- Returns names, sizes, and paths for all files in the session temp directory
+- Includes both uploaded and generated files
+
 **Example response:**
 ```json
 {
   "files": [
     {
-      "filename": "data.csv",
-      "path": "/tmp/session_abc123/data.csv",
-      "size_bytes": 2048
+      "name": "data.csv",
+      "size_bytes": 2048,
+      "path": "/tmp/matlab_session_abc123/data.csv",
+      "created_at": "2024-01-15T10:30:00Z"
     },
     {
-      "filename": "results.mat",
-      "path": "/tmp/session_abc123/results.mat",
-      "size_bytes": 5120
-    },
-    {
-      "filename": "plot.png",
-      "path": "/tmp/session_abc123/plot.png",
-      "size_bytes": 15360
+      "name": "results.mat",
+      "size_bytes": 4096,
+      "path": "/tmp/matlab_session_abc123/results.mat",
+      "created_at": "2024-01-15T10:35:00Z"
     }
-  ]
+  ],
+  "total_files": 2
 }
 ```
 
@@ -301,24 +375,35 @@ Read a MATLAB .m script file from the session's temporary directory.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `filename` | string | yes | Name of the .m file to read |
+| `filename` | string | yes | Name of the .m script file |
+
+**Behavior:**
+- Returns the file content as plain text
+- Use `list_files` to see available scripts
 
 **Example response:**
 ```json
 {
   "filename": "analysis.m",
-  "content": "% Data analysis script\ndata = load('data.mat');\nx = data.x;\ny = data.y;\n\n% Compute statistics\nmean_x = mean(x);\nstd_x = std(x);\n\ndisp(['Mean: ' num2str(mean_x)]);\ndisp(['Std Dev: ' num2str(std_x)]);"
+  "content": "% Perform data analysis\ndata = readtable('data.csv');\nresults = mean(data{:,:});\ndisp(results);\n",
+  "status": "success"
 }
 ```
 
 ### `read_data`
 
-Read a data file (.mat, .csv, .json, .txt, .xlsx) from the session temp directory.
+Read a data file from the session's temporary directory.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `filename` | string | yes | Name of the data file to read |
-| `format` | string | no | Format mode: `summary` (default for .mat), `raw` (base64) |
+| `filename` | string | yes | Name of the data file (.mat, .csv, .json, .txt, .xlsx) |
+| `format` | string | no | Read mode: `summary` (default) or `raw` |
+
+**Behavior:**
+- For .mat files in `summary` mode: shows variable names, sizes, and types via MATLAB
+- For .mat files in `raw` mode: returns base64-encoded content
+- For text files (.csv, .json, .txt): returns inline content
+- For .xlsx files: returns sheet information or raw content
 
 **Example response (summary mode for .mat):**
 ```json
@@ -328,17 +413,29 @@ Read a data file (.mat, .csv, .json, .txt, .xlsx) from the session temp director
   "variables": [
     {
       "name": "x",
-      "size": "1000x1",
+      "size": "1x1000",
       "class": "double",
       "bytes": 8000
     },
     {
-      "name": "y",
-      "size": "1000x1",
-      "class": "double",
-      "bytes": 8000
+      "name": "metadata",
+      "size": "1x1",
+      "class": "struct",
+      "bytes": 512
     }
-  ]
+  ],
+  "status": "success"
+}
+```
+
+**Example response (raw mode for .mat):**
+```json
+{
+  "filename": "results.mat",
+  "format": "raw",
+  "content_base64": "TUFUIzUuMDA7c2F2ZWQgaW4gTUFUTEFCIDkuMTM...",
+  "size_bytes": 4096,
+  "status": "success"
 }
 ```
 
@@ -346,19 +443,35 @@ Read a data file (.mat, .csv, .json, .txt, .xlsx) from the session temp director
 ```json
 {
   "filename": "data.csv",
-  "content": "x,y,z\n1,2,3\n4,5,6\n7,8,9"
+  "format": "text",
+  "content": "x,y,z\n1,2,3\n4,5,6\n7,8,9\n",
+  "status": "success"
 }
 ```
 
 ### `read_image`
 
-Read an image file (.png, .jpg, .gif) from the session temp directory.
+Read an image file from the session's temporary directory.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `filename` | string | yes | Name of the image file to read |
+| `filename` | string | yes | Name of the image file (.png, .jpg, .gif) |
 
-**Returns:** An inline content block that renders the image in agent UIs.
+**Behavior:**
+- Returns the image as an inline content block that renders in agent UIs
+- Supports PNG, JPEG, and GIF formats
+- Useful for retrieving plots and visualizations generated by MATLAB
+
+**Example response:**
+```json
+{
+  "filename": "plot.png",
+  "content_type": "image/png",
+  "content_base64": "iVBORw0KGgoAAAANSUhEUgAAAyQAAAMoCAYAAADhGzBzAAAA...",
+  "size_bytes": 8192,
+  "status": "success"
+}
+```
 
 ## Admin
 
@@ -370,15 +483,18 @@ Get the current status of the MATLAB engine pool.
 |-----------|------|----------|-------------|
 | (none) | — | — | — |
 
+**Behavior:**
+- Returns the total, available, busy, and max engine counts
+- Useful for monitoring resource availability
+
 **Example response:**
 ```json
 {
-  "pool_size": 4,
   "total_engines": 4,
   "available_engines": 2,
   "busy_engines": 2,
-  "max_engines": 10,
-  "pool_healthy": true
+  "max_engines": 4,
+  "status": "healthy"
 }
 ```
 
@@ -392,32 +508,37 @@ Get comprehensive server metrics including pool, jobs, sessions, and system stat
 |-----------|------|----------|-------------|
 | (none) | — | — | — |
 
+**Behavior:**
+- Returns detailed metrics on engine pool, running jobs, active sessions, and system resources
+- Includes CPU, memory, and uptime information
+- Useful for system health monitoring and capacity planning
+
 **Example response:**
 ```json
 {
-  "pool": {
+  "timestamp": "2024-01-15T10:45:00Z",
+  "uptime_seconds": 3600,
+  "pool_metrics": {
     "total_engines": 4,
     "available_engines": 2,
     "busy_engines": 2,
-    "max_engines": 10
+    "max_engines": 4
   },
-  "jobs": {
-    "total": 150,
-    "running": 3,
-    "completed": 145,
-    "failed": 2,
-    "cancelled": 0
+  "job_metrics": {
+    "total_jobs": 25,
+    "running_jobs": 3,
+    "completed_jobs": 20,
+    "failed_jobs": 2
   },
-  "sessions": {
-    "active": 5,
-    "total": 25
+  "session_metrics": {
+    "active_sessions": 5,
+    "total_sessions": 10
   },
-  "system": {
-    "uptime_seconds": 3600,
-    "memory_usage_percent": 45.2,
-    "cpu_usage_percent": 12.5
-  },
-  "timestamp": "2024-01-15T10:45:30Z"
+  "system_metrics": {
+    "cpu_percent": 45.2,
+    "memory_percent": 62.1,
+    "memory_mb": 8192
+  }
 }
 ```
 
@@ -429,21 +550,33 @@ Get server health status with issue detection.
 |-----------|------|----------|-------------|
 | (none) | — | — | — |
 
+**Behavior:**
+- Returns health status: `healthy`, `degraded`, or `unhealthy`
+- Detects issues with engine pool, jobs, and system resources
+- Includes diagnostics and recommendations
+
 **Example response:**
 ```json
 {
   "status": "healthy",
-  "overall_health": "healthy",
-  "pool_health": "healthy",
-  "job_health": "healthy",
-  "session_health": "healthy",
-  "issues": [],
-  "warnings": [],
-  "timestamp": "2024-01-15T10:45:30Z"
+  "timestamp": "2024-01-15T10:45:00Z",
+  "checks": {
+    "engine_pool": {
+      "status": "healthy",
+      "message": "All engines operational"
+    },
+    "job_queue": {
+      "status": "healthy",
+      "message": "Queue is processing normally"
+    },
+    "system_resources": {
+      "status": "healthy",
+      "message": "CPU and memory usage normal"
+    }
+  },
+  "summary": "Server is operating normally"
 }
 ```
-
-**Possible status values:** `healthy`, `degraded`, `unhealthy`
 
 ### `get_error_log`
 
@@ -451,36 +584,59 @@ Get recent server errors and notable events for diagnosing issues.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `limit` | integer | no | Maximum number of log entries to return (default: 20) |
+| `limit` | integer | no | Maximum number of errors to return (default: 20) |
+
+**Behavior:**
+- Returns recent server errors and notable events
+- Useful for debugging and monitoring server issues
+- Errors are timestamped and include context
 
 **Example response:**
 ```json
 {
   "errors": [
     {
-      "timestamp": "2024-01-15T10:30:15Z",
-      "level": "error",
-      "message": "Engine timeout during job abc123",
-      "job_id": "abc123"
+      "timestamp": "2024-01-15T10:40:00Z",
+      "level": "ERROR",
+      "message": "Job abc123 failed: Undefined variable 'x'",
+      "context": "execution"
     },
     {
-      "timestamp": "2024-01-15T10:15:00Z",
-      "level": "warning",
-      "message": "Pool utilization high: 8/10 engines busy",
-      "component": "pool"
+      "timestamp": "2024-01-15T10:35:00Z",
+      "level": "WARNING",
+      "message": "Engine pool at 95% capacity",
+      "context": "pool_management"
     },
     {
-      "timestamp": "2024-01-15T09:45:30Z",
-      "level": "info",
-      "message": "Session xyz789 closed",
-      "session_id": "xyz789"
+      "timestamp": "2024-01-15T10:30:00Z",
+      "level": "INFO",
+      "message": "Session xyz789 started",
+      "context": "session_management"
     }
   ],
-  "total_errors": 12,
-  "total_warnings": 45
+  "total_errors": 3,
+  "limit": 20
 }
 ```
 
 ## Custom Tools
 
-Custom tools can be registered by defining them in your `custom_tools.yaml` configuration file. Custom tools are dynamically loaded at server startup and integrated into the MCP tools registry alongside the built-in tools. See the server configuration documentation for details on the YAML schema and tool implementation requirements.
+Custom tools can be registered by providing a `custom_tools.yaml` configuration file. Custom tools are dynamically loaded at server startup and exposed through the same interface as built-in tools. Define your custom tools in the following format:
+
+```yaml
+tools:
+  - name: my_custom_tool
+    description: "Description of what the tool does"
+    function: module.function_name
+    parameters:
+      - name: param1
+        type: string
+        required: true
+        description: "Description of param1"
+      - name: param2
+        type: integer
+        required: false
+        description: "Description of param2"
+```
+
+Custom tools have the same capabilities as built-in tools and can execute arbitrary MATLAB code or interact with the session workspace.
