@@ -1,3 +1,4 @@
+```markdown
 # Examples
 
 Ready-to-run examples are in the [`examples/`](https://github.com/HanSur94/matlab-mcp-server-python/tree/master/examples) directory. You don't run these directly — ask your AI agent to execute them!
@@ -41,9 +42,9 @@ disp('Solution to Ax = b:');
 disp(x);
 ```
 
-### Statistics and Data Analysis
+### Basic Statistics
 
-> "Analyze a dataset: compute mean, standard deviation, median, and range"
+> "Calculate statistical properties of random data"
 
 ```matlab
 data = randn(1, 10000);
@@ -54,9 +55,20 @@ fprintf('Min:    %.4f\n', min(data));
 fprintf('Max:    %.4f\n', max(data));
 ```
 
+### String Operations
+
+> "Manipulate and analyze text strings"
+
+```matlab
+name = 'MATLAB MCP Server';
+fprintf('Upper: %s\n', upper(name));
+fprintf('Length: %d\n', length(name));
+fprintf('Reversed: %s\n', fliplr(name));
+```
+
 ### Working with Tables
 
-> "Create a table of people with names, ages, and scores"
+> "Create and analyze a table of data"
 
 ```matlab
 names = {'Alice'; 'Bob'; 'Charlie'; 'Diana'};
@@ -88,7 +100,7 @@ grid on;
 
 ### Multiple Lines
 
-> "Plot sin, cos, and their product on the same graph"
+> "Plot sine, cosine, and their product together"
 
 ```matlab
 x = linspace(0, 2*pi, 200);
@@ -104,7 +116,7 @@ grid on;
 
 ### Scatter Plot
 
-> "Create a scatter plot showing correlation between two variables"
+> "Create a scatter plot showing correlation"
 
 ```matlab
 n = 500;
@@ -119,7 +131,7 @@ grid on;
 
 ### Bar Chart
 
-> "Show quarterly revenue as a bar chart"
+> "Show quarterly revenue data as a bar chart"
 
 ```matlab
 categories = {'Q1', 'Q2', 'Q3', 'Q4'};
@@ -134,7 +146,7 @@ grid on;
 
 ### Histogram
 
-> "Plot a histogram of normally distributed data"
+> "Plot a histogram of normal distribution samples"
 
 ```matlab
 data = randn(10000, 1);
@@ -180,7 +192,7 @@ sgtitle('Signal Frequencies');
 
 ### Heatmap
 
-> "Create a heatmap visualization of random data"
+> "Visualize a matrix as a heatmap"
 
 ```matlab
 data = rand(20, 20);
@@ -195,13 +207,13 @@ xlabel('Column'); ylabel('Row');
 
 ### FFT Analysis
 
-> "Generate a 440Hz signal with noise, compute its FFT, and show both time and frequency domains"
+> "Generate a noisy 440Hz signal, compute its FFT, and show both time and frequency domains"
 
 ```matlab
 fs = 8000;                    % Sample rate
 t = 0:1/fs:0.1;              % 100ms duration
-f1 = 440;                    % A4 note
-f2 = 880;                    % A5 note
+f1 = 440;                     % A4 note
+f2 = 880;                     % A5 note
 
 signal = sin(2*pi*f1*t) + 0.5*sin(2*pi*f2*t);
 noisy = signal + 0.3*randn(size(t));
@@ -226,7 +238,7 @@ xlim([0 2000]);
 
 ### Low-Pass Butterworth Filter
 
-> "Filter a noisy 500Hz signal with a Butterworth filter" (requires Signal Processing Toolbox)
+> "Filter a noisy signal using a Butterworth filter" (requires Signal Processing Toolbox)
 
 ```matlab
 fs = 8000;
@@ -249,7 +261,7 @@ xlabel('Time (ms)');
 
 ### Spectrogram
 
-> "Show a spectrogram of a chirp signal (frequency sweep from 100 Hz to 2000 Hz)" (requires Signal Processing Toolbox)
+> "Visualize how frequency content changes over time in a chirp signal" (requires Signal Processing Toolbox)
 
 ```matlab
 fs = 8000;
@@ -270,7 +282,7 @@ Jobs that exceed `sync_timeout` are automatically promoted to async. Use `mcp_pr
 
 ### Monte Carlo Pi Estimation
 
-> "Run a Monte Carlo simulation to estimate π using 1 million random trials"
+> "Run a Monte Carlo simulation with 1 million trials to estimate π"
 
 ```matlab
 n = 1e6;
@@ -291,14 +303,9 @@ pi_estimate = 4 * inside / n;
 fprintf('Pi estimate: %.6f (error: %.6f)\n', pi_estimate, abs(pi - pi_estimate));
 ```
 
-The agent gets a job ID immediately and can poll progress:
-- "Processed 100000/1000000 trials — 10%"
-- "Processed 500000/1000000 trials — 50%"
-- ...until complete.
-
 ### Large Matrix Computation
 
-> "Create a 5000x5000 random matrix and compute its SVD and condition number"
+> "Compute the SVD of a large matrix"
 
 ```matlab
 n = 5000;
@@ -313,7 +320,7 @@ fprintf('Condition number: %.2e\n', cond(A));
 
 ### Iterative Solver with Progress
 
-> "Solve a linear system using iterative Jacobi method with progress reporting"
+> "Solve a large linear system using the Jacobi iterative method with progress updates"
 
 ```matlab
 n = 1000;
@@ -340,6 +347,11 @@ for iter = 1:max_iter
 end
 fprintf('Residual norm: %.2e\n', norm(A*x - b));
 ```
+
+The agent gets a job ID immediately and can poll progress:
+- "Processed 100000/1000000 trials — 10%"
+- "Processed 500000/1000000 trials — 50%"
+- ...until complete.
 
 ## File Reading
 
@@ -422,3 +434,4 @@ sessions:
 ```
 
 See the full [`examples/`](https://github.com/HanSur94/matlab-mcp-server-python/tree/master/examples) directory for more.
+```

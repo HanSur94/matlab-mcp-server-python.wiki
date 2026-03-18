@@ -1,3 +1,4 @@
+```markdown
 # MATLAB MCP Server Wiki
 
 Welcome to the **MATLAB MCP Server** wiki! This server connects any AI agent to a shared MATLAB installation via the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/).
@@ -12,7 +13,6 @@ Welcome to the **MATLAB MCP Server** wiki! This server connects any AI agent to 
 - **[[Architecture]]** — System design, engine pool, async jobs, session model
 - **[[Async Jobs]]** — Long-running jobs, progress reporting, job lifecycle
 - **[[Security]]** — Function blocklist, workspace isolation, upload limits
-- **[[Monitoring]]** — Dashboard, health checks, metrics endpoints
 - **[[Troubleshooting]]** — Common issues and solutions
 - **[[FAQ]]** — Frequently asked questions
 
@@ -23,24 +23,9 @@ A Python MCP server that gives AI agents (Claude, Cursor, Copilot, custom agents
 - **Execute MATLAB code** — sync for fast commands, async for long-running jobs
 - **Discover toolboxes** — browse installed toolboxes, functions, and help text
 - **Check code quality** — run `checkcode`/`mlint` before execution
-- **Get interactive plots** — figures auto-converted to Plotly JSON
+- **Get interactive plots** — figures auto-converted to Plotly JSON with full style fidelity
 - **Use custom libraries** — expose your `.m`/`.mex` functions as first-class MCP tools
-- **Run multi-user sessions** — elastic engine pool with per-user workspace isolation
-
-## Key Features
-
-| Feature | Description |
-|---------|-------------|
-| Execute MATLAB code | Sync for fast commands, auto-async for long jobs |
-| Elastic engine pool | Scales 2-10+ engines based on demand |
-| Toolbox discovery | Browse installed toolboxes, functions, help text |
-| Code checker | Run `checkcode`/`mlint` before execution |
-| Interactive plots | Figures auto-converted to Plotly JSON |
-| Multi-user (SSE) | Session isolation with per-user workspaces |
-| Custom tools | Expose your `.m` functions as MCP tools via YAML |
-| Progress reporting | Long jobs report percentage back to the agent |
-| Monitoring dashboard | Web UI + JSON health/metrics endpoints |
-| Cross-platform | Windows + macOS, MATLAB 2020b+ |
+- **Monitor jobs** — progress reporting, scaling metrics, server health
 
 ## Supported Platforms
 
@@ -50,27 +35,43 @@ A Python MCP server that gives AI agents (Claude, Cursor, Copilot, custom agents
 | Windows | 2020b+ | stdio, SSE |
 | Docker | 2020b+ | stdio, SSE |
 
+## Key Features
+
+| Feature | Description |
+|---------|-------------|
+| **Elastic engine pool** | Scales 2-10+ engines based on demand; auto-scales down when idle |
+| **Async job execution** | Hours-long simulations run without blocking; agent polls progress |
+| **Interactive Plotly plots** | MATLAB figures auto-converted to interactive JSON with line styles, markers, legends, subplots |
+| **Code quality checking** | `checkcode`/`mlint` validation before execution |
+| **Multi-user support (SSE)** | Session isolation with per-user workspaces |
+| **Custom MATLAB tools** | Expose proprietary `.m` functions via YAML — zero code changes |
+| **File management** | Upload data, read `.mat`/`.csv`/`.json`/`.xlsx`, view images inline |
+| **Cross-platform Docker** | Pre-configured container (mount your own MATLAB) |
+
 ## Quick Start
 
-### Install
+### Prerequisites
+
+- **Python 3.10+**
+- **MATLAB 2020b+** with [MATLAB Engine API for Python](https://www.mathworks.com/help/matlab/matlab-engine-for-python.html)
 
 ```bash
-# From PyPI
-pip install matlab-mcp-python
-
-# Or from source
-git clone https://github.com/HanSur94/matlab-mcp-server-python.git
-cd matlab-mcp-server-python
-pip install -e ".[dev]"
+# Install MATLAB Engine API
+cd /Applications/MATLAB_R2024a.app/extern/engines/python  # macOS
+# cd "C:\Program Files\MATLAB\R2024a\extern\engines\python"  # Windows
+pip install .
 ```
 
-### Run
+### Install & Run
 
 ```bash
-# Single user (stdio)
+# Install
+pip install matlab-mcp-python
+
+# Run (stdio — simplest)
 matlab-mcp
 
-# Multi-user (SSE)
+# Or multi-user (SSE)
 matlab-mcp --transport sse
 ```
 
@@ -88,8 +89,26 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 }
 ```
 
+## Example: AI Agent Using MATLAB
+
+Ask your agent:
+> "Calculate eigenvalues of a 3×3 magic square and plot them"
+
+Agent calls `execute_code`:
+```matlab
+A = magic(3);
+eigenvalues = eig(A);
+scatter(1:3, eigenvalues); title('Eigenvalues'); xlabel('Index'); ylabel('Value');
+```
+
+You get:
+- **Inline results**: `15.0000, 4.8990, -4.8990`
+- **Interactive Plotly chart** with scatter plot, title, axis labels
+- **Static PNG** as fallback
+
 ## Getting Help
 
 - [GitHub Issues](https://github.com/HanSur94/matlab-mcp-server-python/issues)
-- [README](https://github.com/HanSur94/matlab-mcp-server-python#readme)
-- [PyPI](https://pypi.org/project/matlab-mcp-python/)
+- [Full README](https://github.com/HanSur94/matlab-mcp-server-python#readme)
+- [PyPI Package](https://pypi.org/project/matlab-mcp-python/)
+```

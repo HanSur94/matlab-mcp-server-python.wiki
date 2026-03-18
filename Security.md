@@ -34,12 +34,14 @@ msg = "unix-based systems";              % "unix" inside a string
 system('rm -rf /')                       % Actual system() call
 ```
 
-The scanner processes each line in order:
-1. Removes double-quoted strings (`"..."`)
-2. Removes single-quoted strings (`'...'`), except when the quote is a transpose operator (preceded by `[a-zA-Z0-9_)]`)
-3. Removes MATLAB comments (from `%` to end of line)
+The validator processes each line in order:
+1. Removes double-quoted strings `"..."`
+2. Removes single-quoted strings `'...'` (MATLAB char arrays) — note that quotes preceded by `[a-zA-Z0-9_)]` are treated as transpose operators, not string delimiters
+3. Removes MATLAB comments (`%` to end of line)
 
-After sanitization, the code is checked for both function call syntax (`func(`) and command syntax (`;func arg`).
+After sanitization, the validator checks for blocked function calls using pattern matching:
+- Function call syntax: `function_name(`
+- Command syntax: `;` or start of line followed by `function_name` and whitespace
 
 ### Customizing the Blocklist
 
@@ -62,25 +64,21 @@ security:
 
 ## Filename Sanitization
 
-Uploaded filenames are validated against these rules:
+Uploaded files are validated with the following rules:
 
-- **Empty check:** Filenames must not be empty
-- **Path traversal:** Rejects `..` sequences to prevent directory traversal attacks (e.g., `../../etc/passwd`)
-- **Character whitelist:** Only characters in `[a-zA-Z0-9._-]` are allowed
+- **Empty filenames** are rejected
+- **Path traversal** (e.g., `../../etc/passwd`) is rejected
+- **Characters** must be in the set `[a-zA-Z0-9._-]` only
+- **Basename only** — no directory separators allowed
 
-Examples:
-```
-✓ data.csv
-✓ my-file_v2.txt
-✗ ../secret.m          (path traversal)
-✗ file@#$.txt          (invalid characters)
-✗ (empty string)       (empty filename)
-```
+If validation fails, a `ValueError` is raised with a descriptive message. Valid filenames are returned unchanged.
 
-## Upload Size Limits
+## Upload Protection
 
 - **Size limit:** Configurable via `max_upload_size_mb` (default 100MB)
+- **Filename sanitization:** Applied as described above
 - **Temp directory isolation:** Files are uploaded to session-specific temp directories under `temp_dir` (default `./temp`)
+- **Cleanup:** Temp files are deleted when sessions end if `temp_cleanup_on_disconnect: true` (default)
 
 ## Workspace Isolation
 
@@ -94,15 +92,18 @@ fclose all;
 restoredefaultpath;
 ```
 
-This ensures one user's variables, functions, and file handles don't leak to another user. Default paths and startup commands (from `workspace.default_paths` and `workspace.startup_commands`) are then reapplied.
+This ensures one user's variables, functions, and file handles don't leak to another user.
+
+**Note:** If `engine_affinity: true`, a session is pinned to a specific engine for persistent workspace state across multiple requests.
 
 ## SSE Transport Security
 
 When using SSE transport for multi-user deployments:
 
-1. **Set `require_proxy_auth: true`** in config — this is a flag that acknowledges you've set up proper authentication
+1. **Set `require_proxy_auth: true`** in config — this acknowledges you've set up proper authentication
 2. **Put the server behind a reverse proxy** (nginx, Caddy, Traefik) with authentication
 3. **Do NOT expose the SSE port directly** to the internet
+4. **Bind to localhost only** with `host: "127.0.0.1"` if running on a shared machine
 
 ```yaml
 security:
@@ -118,19 +119,19 @@ The server logs a warning at startup if SSE is enabled without `require_proxy_au
 
 ## Session Cleanup
 
-- **Session timeout:** Sessions expire after `session_timeout` seconds of inactivity (default 3600 seconds / 1 hour)
-- **Temp file cleanup:** Completed temp files are deleted when sessions end (`temp_cleanup_on_disconnect: true`)
-- **Job metadata retention:** Completed job metadata is pruned after `job_retention_seconds` (default 86400 seconds / 24 hours)
-- **Max concurrent sessions:** Limited to `max_sessions` (default 50) to prevent resource exhaustion
+- Sessions expire after `session_timeout` seconds of inactivity (default 3600 seconds / 1 hour)
+- Temp files are deleted when sessions end if `temp_cleanup_on_disconnect: true` (default)
+- Completed job metadata is pruned after `job_retention_seconds` (default 86400 seconds / 24 hours)
+- Maximum concurrent sessions is capped at `max_sessions` (default 50)
 
-## Security Event Collection
+## Code Checking
 
-When a blocked function or construct is detected, the violation is logged and recorded via the event collector (if enabled) with the function name for audit/monitoring purposes.
+When `code_checker.enabled: true`, the server can optionally validate code before execution if `auto_check_before_execute: true`. This provides warnings and errors at the specified severity levels before MATLAB execution begins.
 
 ## Recommendations
 
 | Scenario | Recommendations |
 |----------|----------------|
-| **Personal use** | Default config is fine. stdio transport, basic blocklist |
-| **Team server** | SSE + reverse proxy + auth. Review the default blocklist for your use case. Enable `workspace_isolation: true` (default) |
-| **Production** | SSE + reverse proxy + TLS + auth. `require_proxy_auth: true`. Review blocklist for your use case. Enable `workspace_isolation: true` and monitor security events |
+| **Personal use** | Default config is fine. stdio transport, basic blocklist, workspace isolation enabled |
+| **Team server** | SSE + reverse proxy + auth. `require_proxy_auth: true`. Review the default blocklist and `max_sessions` for your use case |
+| **Production** | SSE + reverse proxy + TLS + auth. `require_proxy_auth: true`. Review and customize blocklist. Enable code checker. Monitor with dashboard. Set appropriate `max_execution_time` and `session_timeout` |

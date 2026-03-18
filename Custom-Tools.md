@@ -6,8 +6,8 @@ Expose your own MATLAB functions as first-class MCP tools. AI agents can discove
 
 1. Write your MATLAB function (`.m` file)
 2. Describe it in `custom_tools.yaml`
-3. The server registers it as an MCP tool at startup
-4. Agents see it alongside built-in tools
+3. The server loads and registers it as an MCP tool at startup
+4. Agents see it alongside built-in tools and can call it with validated parameters
 
 ## Configuration
 
@@ -20,24 +20,21 @@ custom_tools:
 
 ## YAML Schema
 
-The `custom_tools.yaml` file defines tools with the following structure:
-
 ```yaml
 tools:
-  - name: tool_name                     # MCP tool name (what agents call)
-    matlab_function: pkg.func           # MATLAB function to call
-    description: "What it does"         # Shown to agents
-    parameters:
+  - name: tool_name                      # MCP tool name (what agents call)
+    matlab_function: pkg.func            # MATLAB function to call
+    description: "What it does"          # Shown to agents
+    parameters:                          # List of parameter definitions
       - name: param_name
-        type: string                    # Parameter type (see table below)
-        required: true                  # or false
-        description: "What this param does"  # Displayed to agents
+        type: string                     # Parameter type (see table below)
+        required: true                   # or false
+        description: "Parameter help"    # (optional) shown to agents
       - name: optional_param
         type: float
-        required: false
-        default: 1.0                    # Default value if not provided
-        description: "Optional parameter"
-    returns: "Description of return value"
+        default: 1.0                     # Default value if not provided
+        description: "Help text"
+    returns: "Description of return value"  # What the tool returns
 ```
 
 ## Parameter Types
@@ -45,11 +42,12 @@ tools:
 | YAML Type | Aliases | Python Type | MATLAB Type |
 |-----------|---------|-------------|-------------|
 | `string` | `str` | `str` | `char` / `string` |
-| `float` | `number` | `float` | `double` |
+| `int` | `integer` | `int` | `int32`, `int64`, etc. |
+| `float` | `number` | `float` | `double`, `single` |
+| `bool` | `boolean` | `bool` | `logical` |
 | `double` | — | `float` | `double` |
-| `int` | `integer` | `int` | `int32` / `int64` |
-| `bool` | `boolean`, `logical` | `bool` | `logical` |
-| `list` | — | `list` | `cell` / `array` |
+| `logical` | — | `bool` | `logical` |
+| `list` | — | `list` | `cell`, `array` |
 | `dict` | — | `dict` | `struct` |
 | `any` | — | `Any` | any type |
 
@@ -102,7 +100,6 @@ tools:
         description: "Sample rate in Hz"
       - name: window_size
         type: int
-        required: false
         default: 1024
         description: "FFT window size"
     returns: "Struct with fields: frequencies, magnitudes, snr, peaks"
@@ -129,7 +126,24 @@ The server:
 2. Calls `analyze_signal('data/recording.mat', 44100, 1024)` in MATLAB
 3. Returns the result to the agent
 
-## Multiple Tools
+## Loading and Registration
+
+Custom tools are loaded at server startup:
+
+1. The server reads the `custom_tools.config_file` path from `config.yaml`
+2. `load_custom_tools()` parses the YAML file into `CustomToolDef` objects
+3. Each tool definition is validated using Pydantic models:
+   - `CustomToolParam` — validates each parameter (name, type, required, default, description)
+   - `CustomToolDef` — validates the complete tool (name, matlab_function, description, parameters, returns)
+4. For each valid tool, `make_custom_tool_handler()` creates an async handler function with:
+   - Proper `inspect.Signature` for FastMCP introspection
+   - Parameter type conversion (string → Python type → MATLAB argument)
+   - MATLAB function invocation via the server state
+5. The handler is registered as an MCP tool and appears in agent tool listings
+
+Invalid tool definitions are logged as warnings and skipped; the server continues with remaining tools.
+
+## Multiple Tools Example
 
 ```yaml
 tools:
@@ -140,7 +154,7 @@ tools:
       - name: signal_path
         type: string
         required: true
-        description: "Path to the signal data file (.mat)"
+        description: "Path to .mat signal file"
     returns: "Frequency analysis struct"
 
   - name: train_model
@@ -150,17 +164,15 @@ tools:
       - name: dataset_path
         type: string
         required: true
-        description: "Path to the training data (.mat or .csv)"
+        description: "Path to training data"
       - name: model_type
         type: string
-        required: false
         default: "svm"
         description: "Model type: svm, tree, knn, ensemble"
       - name: validation_split
         type: double
-        required: false
         default: 0.2
-        description: "Fraction of data for validation (0-1)"
+        description: "Validation data fraction (0-1)"
     returns: "Trained model and accuracy metrics"
 
   - name: process_image
@@ -170,52 +182,50 @@ tools:
       - name: image_path
         type: string
         required: true
-        description: "Path to the input image"
+        description: "Path to input image"
       - name: denoise_strength
         type: double
-        required: false
         default: 0.5
         description: "Denoising strength (0=none, 1=maximum)"
       - name: sharpen
         type: logical
-        required: false
         default: false
         description: "Apply sharpening filter"
-    returns: "Enhanced image saved to workspace and temp directory"
+    returns: "Enhanced image saved to workspace"
 
   - name: compute_statistics
     matlab_function: stats.compute_summary
-    description: "Compute summary statistics for a .mat data file"
+    description: "Compute summary statistics for a data file"
     parameters:
       - name: data_path
         type: string
         required: true
-        description: "Path to the .mat file containing the data variable"
-    returns: "Struct with mean, std, median, min, max, histogram data"
+        description: "Path to the .mat file"
+    returns: "Struct with mean, std, median, min, max, histogram"
 ```
 
-## Loading and Registration at Startup
+## Parameter Descriptions
 
-When the MATLAB MCP Server starts:
+Each parameter can include an optional `description` field. This text is shown to agents in tool documentation and helps them understand what each parameter should contain:
 
-1. **Configuration Loading:** The server reads `config.yaml` and looks for the `custom_tools.config_file` path
-2. **YAML Parsing:** The server parses the YAML file using `load_custom_tools()`, which:
-   - Returns an empty list if the file doesn't exist
-   - Validates each tool definition against the `CustomToolDef` pydantic model
-   - Logs warnings for invalid tool definitions and continues with valid ones
-3. **Handler Generation:** For each valid tool, the server calls `make_custom_tool_handler()` to create:
-   - An async handler function with proper `inspect.Signature` for FastMCP introspection
-   - Parameter type annotations matching the YAML definitions
-   - Default value bindings for optional parameters
-4. **MCP Registration:** Each handler is registered as a tool in the MCP server, making it discoverable by agents
-5. **Parameter Validation:** When an agent calls a custom tool, parameters are validated against the schema before being passed to MATLAB
+```yaml
+parameters:
+  - name: input_file
+    type: string
+    required: true
+    description: "Path to the input data file (supports .mat, .csv)"
+  - name: threshold
+    type: double
+    default: 0.5
+    description: "Detection threshold (0-1)"
+```
 
 ## Tips
 
-- **Function names with packages:** Use `pkg.func` notation to call functions in MATLAB packages (e.g., `+mylib/analyze_signal.m` → `mylib.analyze_signal`)
-- **Parameter descriptions:** Include `description` fields for each parameter so agents understand what each parameter does
-- **Type aliases:** Both `double` and `float` work for floating-point numbers; both `logical` and `bool` work for booleans
+- **Package notation:** Use `pkg.func` notation to call functions in MATLAB packages (e.g., `+mylib/analyze_signal.m` → `mylib.analyze_signal`)
 - **MEX files:** Custom tools work with `.mex` files too — just reference the function name without the extension
+- **Parameter descriptions:** Add a `description` field to each parameter for better agent understanding
+- **Type aliases:** Use `double` or `logical` to match MATLAB conventions; they map to `float` and `bool` respectively
 - **Error handling:** If the MATLAB function throws an error, the MCP server returns a structured error response to the agent
 - **Testing:** Test your functions in MATLAB first before exposing them as tools
-- **Required vs Optional:** Mark parameters as `required: false` and provide a `default` value for optional parameters; omit both for required parameters
+- **Validation:** The server validates all parameters against the YAML schema before calling MATLAB
