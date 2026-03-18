@@ -2,7 +2,7 @@
 
 ## MATLAB Engine Connection Failures
 
-**Symptom:** `Engine start timeout`, `matlab.engine not found`, or `Failed to start MATLAB engine`
+**Symptom:** `Engine start timeout`, `matlab.engine not found`, or `No suitable MATLAB found`
 
 **Solutions:**
 
@@ -20,311 +20,232 @@
 
 3. **Check MATLAB version:** Must be 2020b or later.
 
-4. **Check PATH and MATLAB root:**
-   - MATLAB must be on your system PATH, or
-   - Set `matlab_root` explicitly in config:
+4. **Set MATLAB root explicitly:** If auto-detection fails:
    ```yaml
    pool:
      matlab_root: "/Applications/MATLAB_R2024a.app"  # macOS
      # matlab_root: "C:\\Program Files\\MATLAB\\R2024a"  # Windows
    ```
-
-5. **Increase engine startup timeout:** If MATLAB is slow to start:
-   ```yaml
-   pool:
-     engine_start_timeout: 300  # 5 minutes
+   Or via environment variable:
+   ```bash
+   export MATLAB_MCP_POOL_MATLAB_ROOT="/Applications/MATLAB_R2024a.app"
    ```
 
-6. **Check system resources:** Verify you have sufficient RAM and disk space. MATLAB engines consume significant memory (~500MB–2GB each).
+5. **Increase engine start timeout:** If MATLAB is slow to start:
+   ```yaml
+   pool:
+     engine_start_timeout: 300  # 5 minutes instead of default 120s
+   ```
 
-7. **Verify no MATLAB sessions are locked:** Kill any existing MATLAB processes and try again:
+6. **Check system PATH:** Ensure MATLAB executable is accessible:
    ```bash
-   # macOS/Linux
-   pkill -f matlab
-   
-   # Windows
-   taskkill /IM MATLAB.exe /F
+   which matlab  # macOS/Linux
+   where matlab  # Windows
    ```
 
 ## Pool Startup Problems
 
-**Symptom:** `Failed to initialize engine pool` or engines repeatedly crash during startup
+**Symptom:** Server starts but engines fail to initialize, or `min_engines` not reached
 
 **Solutions:**
 
-1. **Check minimum engines configuration:**
+1. **Check min_engines setting:**
    ```yaml
    pool:
-     min_engines: 2     # Start with fewer engines
-     max_engines: 4     # Constrain maximum
+     min_engines: 2  # default, reduced from max_engines if needed
    ```
-   If pool initialization fails, reduce `min_engines` to 1 to identify which engine is failing.
+   On macOS, `max_engines` is capped at 4 — ensure `min_engines ≤ 4`.
 
-2. **Enable debug logging** (see below) to see detailed startup sequence:
+2. **Verify queue capacity:**
    ```yaml
-   server:
-     log_level: "debug"
+   pool:
+     queue_max_size: 50  # increase if jobs are rejected during startup
    ```
 
-3. **Check for licensing issues:** MATLAB concurrent license server may be unavailable:
-   ```bash
-   # Test MATLAB directly
-   matlab -r "quit"
-   ```
-   If this hangs or fails, contact your MATLAB license administrator.
+3. **Review engine start logs:**
+   Enable debug logging (see [Debug Logging](#debug-logging)) and check `./logs/server.log` for startup errors.
 
-4. **Platform-specific limits:**
-   - **macOS:** Hard limit of 4 concurrent engines. Set:
-     ```yaml
-     pool:
-       max_engines: 4
-     ```
-   - **Windows/Linux:** No hard limit, but available RAM constrains pool size.
+4. **Check system resources:**
+   - Available memory (each MATLAB engine uses ~200-500MB)
+   - File descriptor limits: `ulimit -n` (should be >1000)
+   - On macOS: MATLAB has a limit of ~4 concurrent engines
 
-5. **Clean up stale processes:**
-   ```bash
-   # List MATLAB processes
-   ps aux | grep matlab  # macOS/Linux
-   tasklist | findstr matlab  # Windows
-   
-   # Kill all MATLAB processes
-   pkill -9 -f matlab
+5. **Gradual warmup:** If startup is slow, reduce `min_engines` and let the server scale up:
+   ```yaml
+   pool:
+     min_engines: 1
+     max_engines: 10
+     proactive_warmup_threshold: 0.8  # trigger scale-up at 80% utilization
    ```
 
 ## Timeout Tuning
 
-**Symptom:** Jobs time out unexpectedly, or fast code is promoted to async too early
-
-### Sync vs. Async Timeout
-
-The server runs code synchronously for fast operations. If code exceeds `sync_timeout`, it's automatically promoted to an async job:
-
-```yaml
-execution:
-  sync_timeout: 30  # seconds — increase for slower operations
-```
+**Symptom:** Jobs timeout or hang unexpectedly
 
 **Solutions:**
 
-1. **For operations taking 30–120 seconds:**
+1. **Adjust sync timeout** (time before promoting to async):
    ```yaml
    execution:
-     sync_timeout: 120  # 2 minutes
+     sync_timeout: 30  # default: promote to async after 30s
    ```
+   For faster execution environments, reduce to 15s; for slower systems, increase to 60s.
 
-2. **For long-running jobs (hours):**
-   Use async explicitly. The job will run with a hard time limit:
+2. **Set max execution time** (hard limit per job):
    ```yaml
    execution:
-     max_execution_time: 86400  # 24 hours
+     max_execution_time: 86400  # default: 24 hours
+   ```
+   Jobs exceeding this limit are forcibly cancelled.
+
+3. **SSE drain timeout** (graceful shutdown wait):
+   ```yaml
+   server:
+     drain_timeout_seconds: 300  # wait 5 min for running jobs
    ```
 
-3. **Per-job timeout considerations:**
-   - Sync operations: Limited by `sync_timeout`
-   - Async operations: Limited by `max_execution_time`
-   - Large file I/O: May need extended `sync_timeout`
-
-4. **Monitor actual job duration:**
-   Use `get_job_status` to track progress. Jobs in `running` state will report estimated time remaining.
+4. **Scale-down idle timeout** (when to shrink engine pool):
+   ```yaml
+   pool:
+     scale_down_idle_timeout: 900  # default: 15 min of idle time
+   ```
 
 ## Logging Configuration
 
-### Enable Debug Logging
+**Enable debug logging:**
 
-**Via config file:**
 ```yaml
 server:
-  log_level: "debug"
+  log_level: "debug"  # debug | info | warning | error
   log_file: "./logs/server.log"
-  drain_timeout_seconds: 300
 ```
 
-**Via environment variable:**
+Or via environment variable:
 ```bash
 export MATLAB_MCP_SERVER_LOG_LEVEL=debug
 matlab-mcp
 ```
 
-**View logs:**
-```bash
-tail -f ./logs/server.log
-```
+Logs include:
+- Engine lifecycle (start, health checks, shutdown)
+- Job execution and progress
+- Pool scaling decisions
+- MATLAB code execution details
+- Custom tool invocations
 
-### Log Levels
-
-- `debug` — Detailed information on pool operations, engine lifecycle, job scheduling
-- `info` — Standard operational messages (default)
-- `warning` — Non-critical issues (e.g., slow jobs)
-- `error` — Failures that impact functionality
-
-### What to Look For in Debug Logs
-
-1. **Engine startup:**
-   ```
-   [DEBUG] Engine 1: Starting matlab.engine.start_matlab()
-   [DEBUG] Engine 1: Connected in 3.2s
-   ```
-
-2. **Job execution:**
-   ```
-   [DEBUG] Job abc123: Assigned to Engine 2
-   [DEBUG] Job abc123: Sync execution, timeout in 30s
-   [DEBUG] Job abc123: Completed in 2.1s
-   ```
-
-3. **Pool scaling:**
-   ```
-   [DEBUG] Pool: Utilization 95%, warmup triggered
-   [DEBUG] Engine 3: Starting proactive warmup
-   ```
-
-4. **Errors:**
-   ```
-   [ERROR] Engine 2: Connection lost
-   [DEBUG] Engine 2: Attempting reconnect...
-   ```
+**Log output locations:**
+- Stdout: All log levels (if not redirected)
+- File: `./logs/server.log` (created automatically if missing)
+- Dashboard: Recent errors accessible via monitoring API
 
 ## Docker Networking
 
-**Symptom:** `Connection refused` when accessing SSE endpoint from host or other containers
+**Symptom:** Cannot connect to MATLAB MCP server in Docker from host, or Docker-internal networking issues
 
 **Solutions:**
 
-1. **Check Docker port mapping:**
+1. **Expose both ports:**
    ```bash
-   docker run -p 8765:8765 -p 8766:8766 matlab-mcp
+   docker run -p 8765:8765 -p 8766:8766 \
+     -v /path/to/MATLAB:/opt/matlab:ro \
+     -e MATLAB_MCP_POOL_MATLAB_ROOT=/opt/matlab \
+     matlab-mcp --transport sse
    ```
-   - `8765` — MCP SSE transport
-   - `8766` — Dashboard (monitoring)
+   - Port 8765: SSE transport
+   - Port 8766: Dashboard (monitoring)
 
-2. **Access from host:**
-   ```bash
-   # Inside container, server listens on 0.0.0.0:8765
-   # From host, connect to localhost:8765
-   curl http://localhost:8765/sse
-   ```
-
-3. **Access from another container:**
-   ```bash
-   # Use docker-compose networking
-   docker-compose up
-   
-   # Other containers can reach: http://matlab-mcp:8765
-   ```
-
-4. **Fix binding to 0.0.0.0:**
-   Ensure config has:
+2. **Bind to 0.0.0.0 for remote access:**
    ```yaml
    server:
-     transport: "sse"
-     host: "0.0.0.0"      # Listen on all interfaces
+     host: "0.0.0.0"  # accessible from host machine
      port: 8765
    ```
-
-5. **MATLAB path in Docker:**
-   Mount your MATLAB installation and set `matlab_root`:
+   Or via environment:
    ```bash
-   docker run -v /opt/matlab:/opt/matlab:ro \
+   export MATLAB_MCP_SERVER_HOST=0.0.0.0
+   ```
+
+3. **Mount MATLAB installation correctly:**
+   ```bash
+   docker run -v /path/to/MATLAB:/opt/matlab:ro \
      -e MATLAB_MCP_POOL_MATLAB_ROOT=/opt/matlab \
-     -p 8765:8765 matlab-mcp
+     matlab-mcp
+   ```
+   Verify the mount exists inside container:
+   ```bash
+   docker exec <container_id> ls -la /opt/matlab/bin/matlab
    ```
 
-6. **Check network connectivity:**
-   ```bash
-   # Inside container
-   docker exec <container_id> bash
-   apt-get update && apt-get install -y curl
-   curl http://localhost:8765/sse
+4. **Docker Compose setup** (edit `docker-compose.yml`):
+   ```yaml
+   services:
+     matlab-mcp:
+       image: matlab-mcp
+       ports:
+         - "8765:8765"
+         - "8766:8766"
+       volumes:
+         - /path/to/MATLAB:/opt/matlab:ro
+       environment:
+         MATLAB_MCP_POOL_MATLAB_ROOT: /opt/matlab
+         MATLAB_MCP_SERVER_HOST: 0.0.0.0
+       networks:
+         - matlab-net
+   networks:
+     matlab-net:
    ```
+   Then: `docker compose up`
 
-7. **View container logs:**
-   ```bash
-   docker logs -f <container_id>
-   ```
+5. **Network mode for macOS/Windows Docker Desktop:**
+   Use `host` network mode (Linux only), or rely on port mapping with 0.0.0.0.
 
 ## Enable Debug Logging
 
-### Quick Start
+**Step-by-step:**
 
-**Single command:**
-```bash
-export MATLAB_MCP_SERVER_LOG_LEVEL=debug
-matlab-mcp
-```
-
-**Or in config.yaml:**
-```yaml
-server:
-  log_level: "debug"
-  log_file: "./logs/server.log"
-```
-
-### Interpreted Output
-
-1. **Check for engine failures:**
-   ```bash
-   grep -i "error\|failed\|exception" ./logs/server.log
-   ```
-
-2. **Trace a specific job:**
-   ```bash
-   grep "job_abc123" ./logs/server.log
-   ```
-
-3. **Monitor pool health:**
-   ```bash
-   grep "Pool\|Engine" ./logs/server.log | head -50
-   ```
-
-4. **Find timeout issues:**
-   ```bash
-   grep "timeout\|exceeded" ./logs/server.log
-   ```
-
-## Blocked Function Error
-
-**Symptom:** `BlockedFunctionError: Function 'system' is blocked`
-
-**Explanation:** The security validator blocks dangerous functions by default to prevent shell injection and unauthorized access.
-
-**Solutions:**
-
-1. **Use MATLAB-native alternatives** instead of blocked functions:
-   - Shell commands → `system()` blocked
-   - File operations: Use `dir`, `mkdir`, `copyfile`, `movefile`, `delete`
-   - Environment variables: Use `getenv` instead of shell access
-   - OS operations: Use MATLAB toolbox functions
-
-2. **Disable the blocklist** (not recommended for shared servers):
+1. **Create or edit `config.yaml`:**
    ```yaml
-   security:
-     blocked_functions_enabled: false
+   server:
+     log_level: "debug"
+     log_file: "./logs/server.log"
    ```
 
-3. **Remove specific functions from blocklist:**
-   ```yaml
-   security:
-     blocked_functions:
-       - "unix"
-       - "dos"
-       - "!"
-       - "eval"
-       # "system" removed — now allowed
+2. **Or set environment variable before starting:**
+   ```bash
+   export MATLAB_MCP_SERVER_LOG_LEVEL=debug
+   matlab-mcp --transport stdio  # or sse
    ```
+
+3. **Check the log file:**
+   ```bash
+   tail -f ./logs/server.log
+   ```
+
+4. **Debug output includes:**
+   - `[DEBUG]` Engine lifecycle events
+   - `[DEBUG]` Job queuing and execution steps
+   - `[DEBUG]` MATLAB code execution context
+   - `[DEBUG]` Pool scaling decisions
+   - `[DEBUG]` Custom tool parameter resolution
+
+5. **For even more verbosity** in development:
+   - Review console stderr in stdio mode
+   - Check dashboard logs via `/api/errors` endpoint (SSE mode)
 
 ## "Max Engines Exceeded" on macOS
 
-**Symptom:** Warning about max engines on macOS, or insufficient engines available
+**Symptom:** Warning about max engines on macOS, or engine startup fails after ~4 instances
 
-**Explanation:** MATLAB on macOS has a system limit of approximately 4 concurrent engine instances. The server warns but respects your configured `max_engines`.
+**Explanation:** MATLAB on macOS has a hard limit of approximately 4 concurrent engine instances. The server respects your configured `max_engines` but cannot exceed the platform limit.
 
-**Solution:** Set `max_engines: 4` on macOS:
+**Solution:** Cap `max_engines` at 4 on macOS:
 ```yaml
 pool:
   max_engines: 4
+  min_engines: 2  # keep some warm for faster response
 ```
 
-Jobs exceeding capacity will queue with a status of `pending` until an engine becomes available.
+The server will automatically respect the platform constraint and issue a warning if you attempt to configure higher.
 
 ## Connection Refused (SSE)
 
@@ -336,183 +257,244 @@ Jobs exceeding capacity will queue with a status of `pending` until an engine be
    ```bash
    matlab-mcp --transport sse
    ```
-   Should output:
-   ```
-   MCP Server (SSE) listening on http://0.0.0.0:8765
-   ```
+   You should see: `SSE server listening on http://0.0.0.0:8765`
 
-2. **Check port and host:**
-   - Default is `8765` on all interfaces (`0.0.0.0`)
-   - For remote access, ensure firewall allows port 8765
-   - For local-only access, change to `127.0.0.1`:
+2. **Check port is available:**
+   ```bash
+   lsof -i :8765  # macOS/Linux
+   netstat -ano | findstr :8765  # Windows
+   ```
+   If occupied, change in config:
    ```yaml
    server:
-     host: "127.0.0.1"  # local only
+     port: 8766  # or another available port
    ```
 
-3. **Verify no port conflict:**
+3. **Check host binding:**
+   - For local-only access: `host: "127.0.0.1"` (default is `0.0.0.0`)
+   - For remote access: `host: "0.0.0.0"`
+
+4. **Check firewall:**
+   Ensure port 8765 (and 8766 for dashboard) are open:
    ```bash
-   # macOS/Linux
-   lsof -i :8765
-   
-   # Windows
-   netstat -ano | findstr :8765
+   sudo ufw allow 8765  # Linux
+   # macOS: System Preferences → Security & Privacy → Firewall
    ```
 
-4. **Firewall and network:**
-   - Ensure port 8765 is open in your firewall
-   - If behind a proxy, configure the client for proxy authentication:
-   ```yaml
-   security:
-     require_proxy_auth: true
-   ```
-
-5. **Test with curl:**
+5. **Test connectivity:**
    ```bash
-   curl -i http://localhost:8765/sse
-   # Should respond with 200 and keep-alive headers
+   curl http://localhost:8765/sse
    ```
+   Should respond with connection upgrade or error (not timeout).
 
-## Job Stuck in "Running" State
+## Blocked Function Error
 
-**Symptom:** Job never completes, progress stops updating, or MATLAB appears hung
+**Symptom:** `BlockedFunctionError: Function 'system' is blocked`
+
+**Explanation:** The security validator blocks dangerous functions by default for shared/untrusted environments.
 
 **Solutions:**
 
-1. **Check job status and progress:**
-   ```matlab
-   get_job_status(job_id)  % shows running/pending/completed, + progress %
+1. **Use MATLAB-native alternatives** instead of `system()`:
+   - File operations: `dir`, `mkdir`, `copyfile`, `movefile`, `delete`
+   - Environment: `getenv`, `setenv`
+   - Process execution: Not recommended; use MATLAB functions instead
+
+2. **Disable blocklist** (only for trusted private servers):
+   ```yaml
+   security:
+     blocked_functions_enabled: false
+   ```
+   Or via environment:
+   ```bash
+   export MATLAB_MCP_SECURITY_BLOCKED_FUNCTIONS_ENABLED=false
    ```
 
-2. **Cancel the job:**
-   ```matlab
-   cancel_job(job_id)  % sends cancel signal to MATLAB
+3. **Remove specific functions from blocklist:**
+   ```yaml
+   security:
+     blocked_functions:
+       - "unix"
+       - "dos"
+       - "!"
+       # Remove "system" from this list to allow it
    ```
 
-3. **Check max execution time:**
-   If a job exceeds this, it's forcefully terminated:
+4. **Default blocklist includes:**
+   - `system`, `unix`, `dos`, `!` — shell execution
+   - `eval`, `feval`, `evalc`, `evalin`, `assignin` — dynamic code
+   - `perl`, `python` — external language execution
+
+## Job Stuck in "Running" State
+
+**Symptom:** Job never completes, progress stops updating, or `get_job_status` returns "running" indefinitely
+
+**Solutions:**
+
+1. **Cancel the job:**
+   ```bash
+   # Ask the agent to call cancel_job with the job ID
+   # Or manually via API (SSE mode):
+   curl -X POST http://localhost:8765/api/jobs/{job_id}/cancel
+   ```
+
+2. **Check max execution time:**
    ```yaml
    execution:
-     max_execution_time: 86400  # 24 hours
+     max_execution_time: 86400  # 24h hard limit; jobs killed after this
+   ```
+   Reduce if you want faster timeouts:
+   ```yaml
+   execution:
+     max_execution_time: 3600  # 1 hour
    ```
 
-4. **Debug MATLAB code:**
-   - Is there an infinite loop?
-   - Is the code waiting for user input?
-   - Add progress reporting to debug:
+3. **Check MATLAB code for infinite loops:**
+   Add progress reporting to debug:
    ```matlab
    for i = 1:n
-       % do work
+       % ... computation ...
        if mod(i, 100) == 0
            mcp_progress(__mcp_job_id__, i/n*100, sprintf('Iteration %d/%d', i, n));
        end
    end
    ```
 
-5. **Check engine health:**
+4. **Monitor engine health:**
    ```bash
-   # View pool status
-   get_pool_status()
+   # Check pool status
+   # Via API: curl http://localhost:8765/api/pool/status
+   # Or ask agent to call: get_pool_status()
    ```
-   If an engine is `stuck`, it will be marked unhealthy and a new one will start.
+   If an engine is stuck, it may be waiting on user input (which MCP code cannot provide).
 
-6. **Increase sync timeout if promoting too early:**
-   ```yaml
-   execution:
-     sync_timeout: 60  # give longer for sync operations
+5. **Review error log:**
+   ```bash
+   tail -f ./logs/server.log | grep job_id
    ```
 
 ## Plotly Conversion Failed
 
 **Symptom:** No interactive plot returned, only text output or static PNG
 
-**Explanation:** The Plotly converter (`mcp_extract_props.m`) supports common plot types. Some complex or custom plot types may not convert.
+**Explanation:** The Plotly converter (`mcp_extract_props.m`) supports common plot types. Complex or custom graphics may not convert.
+
+**Supported plot types:** line, scatter, bar, area, histogram, surface, image, subplots, multiple axes
 
 **Solutions:**
 
-1. **Check supported plot types:**
-   - `line`, `scatter`, `bar`, `area`
-   - `histogram`, `surface`, `image`
-   - `subplot` and `tiledlayout` layouts
-   - Multiple axes with shared/independent scales
+1. **Check supported types:**
+   - ✅ Line plots: `plot()`, `plot3()`
+   - ✅ Scatter: `scatter()`, `scatter3()`
+   - ✅ Bar: `bar()`, `barh()`
+   - ✅ Area: `area()`
+   - ✅ Histogram: `histogram()`, `hist()`
+   - ✅ Surface/mesh: `surface()`, `mesh()`, `surf()`
+   - ✅ Image: `imagesc()`, `imshow()`
+   - ✅ Subplots: `subplot()`, `tiledlayout()`
+   - ❌ Custom graphics objects, complex annotations
 
 2. **Simplify the plot:**
-   - Complex multi-axis or custom graphics may not convert fully
-   - Remove custom renderers or uipanel elements
-   - Use standard MATLAB plot functions
+   Avoid:
+   - Multiple custom graphics overlays
+   - Complex legend positioning
+   - Custom renderer/opengl settings
+   ```matlab
+   % Good: simple line plot
+   plot(x, y, 'LineWidth', 2);
+   legend('Data'); xlabel('X'); title('My Plot');
+   
+   % Difficult: custom text boxes, arrows, etc.
+   annotation('textbox', ...);
+   ```
 
 3. **Static fallback:**
-   - A PNG image is always generated even if Plotly conversion fails
-   - A thumbnail (400px width) is also created
-   - Check `list_files` for `_plot.png` and `_thumb.png`
+   A PNG image is always generated even if Plotly conversion fails. Check `list_files` for `.png` output.
 
 4. **Disable Plotly conversion:**
    Fall back to static images only:
    ```yaml
    output:
      plotly_conversion: false
-   ```
-
-5. **Adjust static image quality:**
-   ```yaml
-   output:
      static_image_format: "png"  # png | jpg | svg
-     static_image_dpi: 150       # increase for higher quality
-     thumbnail_enabled: true
-     thumbnail_max_width: 400
+     static_image_dpi: 150
    ```
 
 ## Large Result Truncated
 
-**Symptom:** Output is cut off or saved to file instead of returned inline
+**Symptom:** Output is cut off, saved to file instead of returned inline, or tables truncated
 
-**Explanation:** Results exceeding `max_inline_text_length` (50,000 chars) or `large_result_threshold` (10,000 elements) are automatically saved to file instead of returned inline.
+**Explanation:** Results exceeding configured thresholds are saved to file to prevent overwhelming clients.
+
+**Thresholds:**
+- `max_inline_text_length: 50000` — text output (chars)
+- `large_result_threshold: 10000` — tabular/matrix data (elements)
 
 **Solutions:**
 
-1. **Increase limits:**
+1. **Increase limits** (if clients can handle it):
    ```yaml
    output:
-     max_inline_text_length: 100000   # chars
-     large_result_threshold: 50000    # matrix/table elements
+     max_inline_text_length: 100000  # 100k chars instead of 50k
+     large_result_threshold: 50000   # 50k elements instead of 10k
    ```
 
-2. **Use file-based retrieval:**
-   ```matlab
-   list_files()  % find output files
-   read_data("result.csv", "raw")  % read full data
+2. **Use file-based access:**
+   When result is truncated, agent can:
+   - Call `list_files` to find the output file
+   - Call `read_data(filename, 'raw')` for full access
+   - Call `read_script(filename)` for text files
+
+3. **Verify output format:**
+   ```bash
+   # Check what was saved
+   curl http://localhost:8765/api/jobs/{job_id}/result  # summary
+   curl http://localhost:8765/api/jobs/{job_id}/files   # saved files
    ```
 
-3. **Reduce result size:**
-   - Summarize large matrices: `disp(summary(data))`
-   - Save only needed columns: `disp(data(:, [1 2 5]))`
-   - Downsample large datasets before display
+## Code Quality Checking
 
-## Server Health and Monitoring
+**Symptom:** Code checker disabled or not running
 
-**Symptom:** Need to check overall server health or debug performance issues
+**Enable code checking:**
 
-**Solutions:**
+```yaml
+code_checker:
+  enabled: true
+  auto_check_before_execute: false  # set true to auto-check all code
+  severity_levels: ["error", "warning"]
+```
 
-1. **Check server health:**
-   ```matlab
-   get_server_health()  % returns: healthy | degraded | unhealthy
-   ```
+Or via environment:
+```bash
+export MATLAB_MCP_CODE_CHECKER_ENABLED=true
+export MATLAB_MCP_CODE_CHECKER_AUTO_CHECK_BEFORE_EXECUTE=true
+```
 
-2. **View server metrics:**
-   ```matlab
-   get_server_metrics()  % pool utilization, jobs, sessions, system load
-   ```
+The agent can manually call `check_code()` to get warnings before executing.
 
-3. **View recent errors:**
-   ```matlab
-   get_error_log(limit=20)  % last 20 errors/events
-   ```
+## Session Isolation and Workspace Affinity
 
-4. **Check pool status:**
-   ```matlab
-   get_pool_status()  % available/busy/max engines
-   ```
+**Symptom:** Variables persist across jobs unexpectedly, or workspace is reset when it shouldn't be
 
-5. **Dashboard (SSE transport only):**
-   Open `http://localhost:8766` to view real-time metrics and health status.
+**Configuration:**
+
+```yaml
+execution:
+  workspace_isolation: true   # reset workspace between jobs by default
+  engine_affinity: false      # set true to pin session to single engine
+```
+
+**Behavior:**
+- `workspace_isolation: true` — Fresh MATLAB workspace for each code execution (default, safe for multi-user)
+- `engine_affinity: true` — Stick session to same engine, preserving variables across calls (useful for iterative development)
+
+Set `engine_affinity: true` if the agent needs to build state across multiple calls:
+```yaml
+execution:
+  engine_affinity: true
+workspace:
+  startup_commands:
+    - "format long"
+    - "addpath('/shared/libs')"
+```

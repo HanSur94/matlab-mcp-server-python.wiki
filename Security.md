@@ -36,14 +36,17 @@ system('rm -rf /')                       % Actual system() call
 
 #### String Literal Processing
 
-The validator processes each line in the following order:
+The validator processes each line in order:
 
-1. Remove double-quoted strings `"..."`
-2. Remove single-quoted strings `'...'` (MATLAB char arrays)
-   - A quote preceded by `[a-zA-Z0-9_)]` is treated as a transpose operator, not a string delimiter
+1. Remove double-quoted strings (`"..."`)
+2. Remove single-quoted strings (`'...'`), except when used as a transpose operator (preceded by `[a-zA-Z0-9_)]`)
 3. Remove MATLAB comments (`%` to end of line)
 
-This is a best-effort heuristic without a full MATLAB parser and handles the common cases reliably.
+This approach handles the common cases without requiring a full MATLAB parser.
+
+#### Shell Escape Detection
+
+The shell escape operator `!` is detected by checking if a line (after stripping whitespace) begins with `!`.
 
 ### Customizing the Blocklist
 
@@ -64,9 +67,32 @@ security:
     - "python"
 ```
 
+## Filename Sanitization
+
+Uploaded files are validated to prevent security issues:
+
+- **Path traversal protection:** Filenames cannot contain `..` sequences
+- **Character whitelist:** Only `[a-zA-Z0-9._-]` are allowed
+- **Empty filename rejection:** Filenames must not be empty
+
+Examples:
+```
+✓ report.txt
+✓ data_2024-01-15.csv
+✗ ../../../etc/passwd      (path traversal)
+✗ file@name.txt            (invalid character @)
+✗ (empty)                  (empty filename)
+```
+
+## Upload Protection
+
+- **Size limit:** Configurable via `max_upload_size_mb` (default 100MB)
+- **Temp directory isolation:** Files are uploaded to session-specific temp directories
+- **Cleanup:** Temporary files are deleted when sessions end (`temp_cleanup_on_disconnect: true`)
+
 ## Workspace Isolation
 
-When `workspace_isolation: true` (default), the server runs these commands between sessions:
+When `workspace_isolation: true` (default), the server runs the following commands between sessions to prevent data leakage:
 
 ```matlab
 clear all;
@@ -78,20 +104,13 @@ restoredefaultpath;
 
 This ensures one user's variables, functions, and file handles don't leak to another user.
 
-## Upload Protection
-
-- **Size limit:** Configurable via `max_upload_size_mb` (default 100MB)
-- **Filename sanitization:** Rejects filenames with:
-  - Path traversal sequences (`..`)
-  - Characters outside `[a-zA-Z0-9._-]`
-  - Empty strings
-- **Temp directory isolation:** Files are uploaded to session-specific temp directories
+**Note:** If `engine_affinity: true`, a session may remain pinned to a single engine for workspace persistence, bypassing isolation between that session's requests.
 
 ## SSE Transport Security
 
 When using SSE transport for multi-user deployments:
 
-1. **Set `require_proxy_auth: true`** in config — this is a flag that acknowledges you've set up proper authentication
+1. **Set `require_proxy_auth: true`** in config — this is a flag that acknowledges you've set up proper auth
 2. **Put the server behind a reverse proxy** (nginx, Caddy, Traefik) with authentication
 3. **Do NOT expose the SSE port directly** to the internet
 
@@ -107,25 +126,21 @@ server:
 
 The server logs a warning at startup if SSE is enabled without `require_proxy_auth: true`.
 
-## Session and Resource Cleanup
+## Session Cleanup
 
-- **Session timeout:** Sessions expire after `session_timeout` seconds of inactivity (default 3600 seconds / 1 hour)
-- **Temp file cleanup:** Files are deleted when sessions end (`temp_cleanup_on_disconnect: true`)
-- **Job retention:** Completed job metadata is pruned after `job_retention_seconds` (default 86400 seconds / 24 hours)
-- **Maximum sessions:** Server supports up to `max_sessions` concurrent sessions (default 50)
+- Sessions expire after `session_timeout` seconds of inactivity (default 3600 seconds / 1 hour)
+- Temp files are deleted when sessions end (`temp_cleanup_on_disconnect: true`)
+- Completed job metadata is pruned after `job_retention_seconds` (default 86400 seconds / 24 hours)
+- Maximum concurrent sessions limited by `max_sessions` (default 50)
 
-## Code Checking
+## Security Event Logging
 
-The optional code checker (`code_checker.enabled: true`) can validate MATLAB code before execution:
-
-- **Auto-check:** Enable with `auto_check_before_execute: true` to automatically validate code before it runs
-- **Severity levels:** Filter checks by severity (error, warning)
-- **Independent of blocklist:** The code checker is separate from the function blocklist and can be enabled/disabled independently
+Security violations (blocked functions, invalid filenames, etc.) are logged at warning level and optionally collected via an event collector. Use these logs to monitor for misuse patterns.
 
 ## Recommendations
 
 | Scenario | Recommendations |
 |----------|----------------|
 | **Personal use** | Default config is fine. stdio transport, basic blocklist |
-| **Team server** | SSE + reverse proxy + auth. Review the default blocklist for your use case. Enable `workspace_isolation` |
-| **Production** | SSE + reverse proxy + TLS + auth. `require_proxy_auth: true`. Review blocklist for your use case. Set `max_sessions` based on capacity. Enable monitoring and logging |
+| **Team server** | SSE + reverse proxy + auth. Review the default blocklist for your use case. Set `workspace_isolation: true`. |
+| **Production** | SSE + reverse proxy + TLS + auth. `require_proxy_auth: true`. Review blocklist for your use case. Enable monitoring. Set `workspace_isolation: true` and `engine_affinity: false`. |

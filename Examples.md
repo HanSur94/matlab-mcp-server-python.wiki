@@ -18,7 +18,7 @@ disp(eigenvalues);
 
 ### Matrix Operations
 
-> "Create two 100x100 random matrices, multiply them, and show the trace"
+> "Create two 100x100 random matrices, multiply them, and show statistics"
 
 ```matlab
 n = 100;
@@ -42,9 +42,9 @@ disp('Solution to Ax = b:');
 disp(x);
 ```
 
-### Statistics
+### Basic Statistics
 
-> "Calculate basic statistics on a sample of 10,000 normally distributed values"
+> "Calculate mean, standard deviation, and other statistics from random data"
 
 ```matlab
 data = randn(1, 10000);
@@ -55,9 +55,20 @@ fprintf('Min:    %.4f\n', min(data));
 fprintf('Max:    %.4f\n', max(data));
 ```
 
-### String Operations and Tables
+### String Operations
 
-> "Create a table of names, ages, and scores, then compute the average score"
+> "Manipulate text strings"
+
+```matlab
+name = 'MATLAB MCP Server';
+fprintf('Upper: %s\n', upper(name));
+fprintf('Length: %d\n', length(name));
+fprintf('Reversed: %s\n', fliplr(name));
+```
+
+### Working with Tables
+
+> "Create and display a table of names, ages, and scores"
 
 ```matlab
 names = {'Alice'; 'Bob'; 'Charlie'; 'Diana'};
@@ -72,7 +83,7 @@ fprintf('Average score: %.1f\n', mean(T.Score));
 
 All figures are automatically converted to interactive Plotly JSON + static PNG.
 
-### Line Plot
+### Simple Line Plot
 
 > "Plot sin(x) from 0 to 2π"
 
@@ -89,7 +100,7 @@ grid on;
 
 ### Multiple Lines
 
-> "Plot sine, cosine, and their product"
+> "Compare trigonometric functions on the same plot"
 
 ```matlab
 x = linspace(0, 2*pi, 200);
@@ -105,7 +116,7 @@ grid on;
 
 ### Scatter Plot
 
-> "Create a scatter plot of 500 correlated data points"
+> "Generate 500 correlated data points and display as scatter"
 
 ```matlab
 n = 500;
@@ -120,7 +131,7 @@ grid on;
 
 ### Bar Chart
 
-> "Display quarterly revenue as a bar chart"
+> "Show quarterly revenue as a bar chart"
 
 ```matlab
 categories = {'Q1', 'Q2', 'Q3', 'Q4'};
@@ -135,7 +146,7 @@ grid on;
 
 ### Histogram
 
-> "Plot a histogram of 10,000 normally distributed samples"
+> "Display distribution of 10,000 random normal values"
 
 ```matlab
 data = randn(10000, 1);
@@ -146,9 +157,9 @@ ylabel('Count');
 title('Normal Distribution (10,000 samples)');
 ```
 
-### 3D Surface
+### 3D Surface Plot
 
-> "Show me the peaks function as a 3D surface"
+> "Show the peaks function as a 3D surface"
 
 ```matlab
 [X, Y] = meshgrid(-3:0.1:3, -3:0.1:3);
@@ -181,7 +192,7 @@ sgtitle('Signal Frequencies');
 
 ### Heatmap
 
-> "Display a heatmap of random data"
+> "Display a random 20x20 heatmap with colorbar"
 
 ```matlab
 data = rand(20, 20);
@@ -194,19 +205,20 @@ xlabel('Column'); ylabel('Row');
 
 ## Signal Processing
 
-### Basic FFT Analysis
+### FFT Analysis
 
-> "Generate a noisy 440Hz signal, compute its FFT, and show both"
+> "Generate a 440 Hz tone with noise, compute FFT spectrum"
 
 ```matlab
-fs = 8000;
-t = 0:1/fs:0.1;
-f1 = 440;
-f2 = 880;
+fs = 8000;                    % Sample rate
+t = 0:1/fs:0.1;              % 100ms duration
+f1 = 440;                    % A4 note
+f2 = 880;                    % A5 note
 
 signal = sin(2*pi*f1*t) + 0.5*sin(2*pi*f2*t);
 noisy = signal + 0.3*randn(size(t));
 
+% FFT Analysis
 N = length(noisy);
 Y = fft(noisy);
 f = (0:N-1) * fs / N;
@@ -224,9 +236,9 @@ title('Frequency Spectrum');
 xlim([0 2000]);
 ```
 
-### Low-Pass Filtering
+### Low-Pass Butterworth Filter
 
-> "Filter noise from a 500Hz signal using a Butterworth filter"
+> "Filter out high-frequency noise using a butterworth filter"
 
 ```matlab
 fs = 8000;
@@ -234,7 +246,7 @@ t = 0:1/fs:0.1;
 clean = sin(2*pi*500*t);
 noisy = clean + 0.8*randn(size(t));
 
-[b, a] = butter(6, 1000/(fs/2));
+[b, a] = butter(6, 1000/(fs/2));  % 6th order, 1kHz cutoff
 filtered = filter(b, a, noisy);
 
 figure;
@@ -247,14 +259,16 @@ plot(t*1000, filtered); title('Filtered Signal');
 xlabel('Time (ms)');
 ```
 
-### Spectrogram
+### Spectrogram Analysis
 
-> "Create a spectrogram of a chirp signal sweeping from 100 Hz to 2000 Hz"
+> "Analyze a chirp signal with frequency sweep using spectrogram"
 
 ```matlab
 fs = 8000;
 t = 0:1/fs:1;
-signal = chirp(t, 100, 1, 2000);
+% Chirp signal: frequency increases from 100 Hz to 2000 Hz
+f0 = 100; f1 = 2000;
+signal = chirp(t, f0, 1, f1);
 
 figure;
 spectrogram(signal, 256, 200, 512, fs, 'yaxis');
@@ -264,9 +278,9 @@ colorbar;
 
 ## Long-Running Jobs (Async)
 
-Jobs that exceed `sync_timeout` (default 30 seconds) are automatically promoted to async. Use `mcp_progress()` to report progress, and the agent can poll the job status while MATLAB computes.
+Jobs that exceed `sync_timeout` (default 30 seconds) are automatically promoted to async. Use `mcp_progress()` to report progress. The agent receives a job ID immediately and can poll for updates.
 
-### Monte Carlo Simulation
+### Monte Carlo Pi Estimation
 
 > "Run a Monte Carlo simulation with 1 million trials to estimate π"
 
@@ -279,6 +293,7 @@ for i = 1:n
     if x^2 + y^2 <= 1
         inside = inside + 1;
     end
+    % Report progress every 10%
     if mod(i, n/10) == 0
         mcp_progress(__mcp_job_id__, i/n*100, ...
             sprintf('Processed %d/%d trials', i, n));
@@ -288,14 +303,14 @@ pi_estimate = 4 * inside / n;
 fprintf('Pi estimate: %.6f (error: %.6f)\n', pi_estimate, abs(pi - pi_estimate));
 ```
 
-The agent receives a job ID and can poll progress while the computation runs:
+Agent output:
 - "Processed 100000/1000000 trials — 10%"
 - "Processed 500000/1000000 trials — 50%"
 - ...until complete.
 
 ### Large Matrix Computation
 
-> "Create a 5000x5000 random matrix and compute its SVD"
+> "Create a 5000x5000 matrix and compute its SVD"
 
 ```matlab
 n = 5000;
@@ -310,11 +325,11 @@ fprintf('Condition number: %.2e\n', cond(A));
 
 ### Iterative Solver with Progress
 
-> "Solve a large system using Gauss-Seidel iteration with progress reporting"
+> "Solve a system using Jacobi iteration, reporting progress"
 
 ```matlab
 n = 1000;
-A = rand(n) + n*eye(n);
+A = rand(n) + n*eye(n);  % diagonally dominant
 b = rand(n, 1);
 x = zeros(n, 1);
 max_iter = 500;
