@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- **Python 3.10+** (3.10, 3.11, 3.12 supported)
+- **Python 3.10+** (tested on 3.10, 3.11, 3.12)
 - **MATLAB 2020b+** installed locally
 - **MATLAB Engine API for Python** — comes with MATLAB, needs separate install
 
@@ -61,9 +61,17 @@ pip install -e ".[dev]"
 
 **Installation variants:**
 
-- **Full install with dev/test dependencies:** `pip install -e ".[dev]"` (recommended for development)
-- **Minimal install:** `pip install -e .` (production, no testing/monitoring tools)
-- **With monitoring only:** `pip install -e ".[monitoring]"` (adds dashboard, health endpoints, server metrics)
+- `pip install -e .` — Minimal install (core dependencies only)
+- `pip install -e ".[dev]"` — Full install with testing, linting, and monitoring tools
+- `pip install -e ".[monitoring]"` — Add monitoring support (health checks, metrics dashboard)
+
+**Core dependencies:**
+- `fastmcp>=2.0.0,<3.0.0`
+- `pydantic>=2.0.0`
+- `pyyaml>=6.0`
+- `Pillow>=9.0.0`
+- `aiosqlite>=0.19.0`
+- `plotly>=5.9.0`
 
 ## Step 3: Run
 
@@ -71,11 +79,14 @@ pip install -e ".[dev]"
 # Single user (stdio transport) — simplest setup
 matlab-mcp
 
-# Multi-user (SSE transport) — shared server
+# Multi-user (SSE transport) — shared server on localhost:8765
 matlab-mcp --transport sse
 
 # With custom config
 matlab-mcp --config my_config.yaml
+
+# With custom tools
+matlab-mcp --custom-tools custom_tools.yaml
 ```
 
 ## Step 4: Connect to Your AI Agent
@@ -124,19 +135,14 @@ matlab-mcp --transport sse
 
 Then point your client to `http://localhost:8765/sse`.
 
-## Step 5: Run with Docker
+## Docker Installation
 
-### Dockerfile
-
-The included `Dockerfile` builds a Python 3.12 image with all dependencies pre-installed:
+### Using Dockerfile
 
 ```bash
+# Build the image
 docker build -t matlab-mcp .
-```
 
-### Run with Docker
-
-```bash
 # Run with your MATLAB mounted
 docker run -p 8765:8765 -p 8766:8766 \
   -v /path/to/MATLAB:/opt/matlab:ro \
@@ -144,46 +150,36 @@ docker run -p 8765:8765 -p 8766:8766 \
   matlab-mcp --transport sse
 ```
 
-**Platform-specific mount paths:**
-
-- **macOS:** `-v /Applications/MATLAB_R2024a.app:/opt/matlab:ro`
-- **Linux:** `-v /usr/local/MATLAB/R2024a:/opt/matlab:ro`
-- **Windows:** `-v "C:\Program Files\MATLAB\R2024a":/opt/matlab:ro`
-
-### Docker Compose
-
-Edit `docker-compose.yml` to set your MATLAB path, then run:
+### Using docker-compose
 
 ```bash
+# Clone the repo (if not already done)
+git clone https://github.com/HanSur94/matlab-mcp-server-python.git
+cd matlab-mcp-server-python
+
+# Edit docker-compose.yml to set your MATLAB installation path
+# macOS: /Applications/MATLAB_R2024a.app:/opt/matlab:ro
+# Linux: /usr/local/MATLAB/R2024a:/opt/matlab:ro
+
 docker compose up
 ```
 
-**Example docker-compose.yml setup:**
-
+**Example `docker-compose.yml` volumes section (macOS):**
 ```yaml
-services:
-  matlab-mcp:
-    build: .
-    ports:
-      - "8765:8765"
-      - "8766:8766"
-    volumes:
-      - ./config.yaml:/app/config.yaml:ro
-      - ./custom_tools.yaml:/app/custom_tools.yaml:ro
-      - /Applications/MATLAB_R2024a.app:/opt/matlab:ro  # macOS
-      # - /usr/local/MATLAB/R2024a:/opt/matlab:ro       # Linux
-      - results:/app/results
-      - monitoring_data:/app/monitoring
-    environment:
-      - MATLAB_MCP_SERVER_TRANSPORT=sse
-      - MATLAB_MCP_POOL_MAX_ENGINES=4
-      - MATLAB_MCP_POOL_MATLAB_ROOT=/opt/matlab
 volumes:
-  results:
-  monitoring_data:
+  - /Applications/MATLAB_R2024a.app:/opt/matlab:ro
+  - ./config.yaml:/app/config.yaml:ro
+  - ./custom_tools.yaml:/app/custom_tools.yaml:ro
+  - results:/app/results
+  - monitoring_data:/app/monitoring
 ```
 
-> **Note:** The Docker image does not include MATLAB. You must mount your own MATLAB installation and ensure the MATLAB Engine API for Python is accessible inside the container.
+### Docker Notes
+
+- The Docker image does **not** include MATLAB — you must mount your own installation
+- Expose ports: `8765` (SSE), `8766` (monitoring health endpoint)
+- Set `MATLAB_MCP_POOL_MATLAB_ROOT` to the path where MATLAB is mounted inside the container
+- The image uses `python:3.12-slim` as the base
 
 ## Virtual Environment (Recommended)
 
@@ -193,70 +189,93 @@ source .venv/bin/activate  # macOS/Linux
 # .venv\Scripts\activate   # Windows
 
 # Install MATLAB Engine API into the venv
-cd /Applications/MATLAB_R2024a.app/extern/engines/python  # macOS
-# cd "C:\Program Files\MATLAB\R2024a\extern\engines\python"  # Windows
+cd /Applications/MATLAB_R2024a.app/extern/engines/python
 pip install .
 
 # Install server
 cd /path/to/matlab-mcp-server-python
 pip install -e ".[dev]"
+
+# Run
+matlab-mcp
 ```
 
 ## Configuration
 
-All settings are configurable via `config.yaml` or environment variables. Common overrides:
+All settings can be overridden via environment variables or a `config.yaml` file:
 
 ```bash
-# Pool configuration
-export MATLAB_MCP_POOL_MIN_ENGINES=2
-export MATLAB_MCP_POOL_MAX_ENGINES=10
+# Override pool size
+export MATLAB_MCP_POOL_MIN_ENGINES=4
+export MATLAB_MCP_POOL_MAX_ENGINES=16
 
-# Execution timeouts
-export MATLAB_MCP_EXECUTION_SYNC_TIMEOUT=30
+# Override sync timeout (promote to async after 60s)
+export MATLAB_MCP_EXECUTION_SYNC_TIMEOUT=60
 
-# Server transport and port
+# Override transport
 export MATLAB_MCP_SERVER_TRANSPORT=sse
-export MATLAB_MCP_SERVER_PORT=8765
 
-# Logging
-export MATLAB_MCP_SERVER_LOG_LEVEL=info
+# Override MATLAB root
+export MATLAB_MCP_POOL_MATLAB_ROOT=/path/to/MATLAB
 ```
 
-See the main README and `config.yaml` for all available configuration options.
+See [Configuration](https://github.com/HanSur94/matlab-mcp-server-python/wiki) in the wiki for all available settings.
 
-## Upgrading
+## Custom Tools
 
-If you previously installed as `matlab-mcp-server`, uninstall and upgrade:
+Expose your proprietary MATLAB functions as first-class AI tools via a YAML file:
 
 ```bash
-pip uninstall matlab-mcp-server
-pip install matlab-mcp-python
+matlab-mcp --custom-tools custom_tools.yaml
+```
+
+Example `custom_tools.yaml`:
+```yaml
+tools:
+  - name: analyze_signal
+    matlab_function: mylib.analyze_signal
+    description: "Analyze a signal and return frequency components, SNR, and peak detection"
+    parameters:
+      - name: signal_path
+        type: string
+        required: true
+      - name: sample_rate
+        type: float
+        required: true
+      - name: window_size
+        type: int
+        default: 1024
+    returns: "Struct with fields: frequencies, magnitudes, snr, peaks"
 ```
 
 ## Troubleshooting
 
-### MATLAB Engine API not found
+### MATLAB Engine Not Found
 
-Ensure you installed the MATLAB Engine API in the same Python environment as the MCP server:
-
-```bash
-python -c "import matlab.engine; print('OK')"
+Ensure the MATLAB Engine API is installed:
+```python
+python -c "import matlab.engine; print(matlab.engine.__file__)"
 ```
 
-### Docker: MATLAB not accessible
+If not found, reinstall from your MATLAB installation directory.
 
-Verify your MATLAB mount path is correct and the directory contains `bin/matlab`:
+### Port Already in Use
 
-```bash
-docker run -it --rm -v /Applications/MATLAB_R2024a.app:/opt/matlab:ro \
-  ubuntu:latest ls -la /opt/matlab/bin/matlab
-```
-
-### Port already in use (SSE mode)
-
-If port 8765 is in use, override it:
-
+If port 8765 is busy, override it:
 ```bash
 export MATLAB_MCP_SERVER_PORT=8766
 matlab-mcp --transport sse
+```
+
+### Docker: "MATLAB_ROOT not accessible"
+
+Ensure the volume mount path is correct and MATLAB Engine API is installed inside the container or in your mounted MATLAB installation.
+
+## Upgrading
+
+If you previously installed as `matlab-mcp-server`, uninstall first:
+
+```bash
+pip uninstall matlab-mcp-server
+pip install matlab-mcp-python
 ```

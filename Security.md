@@ -34,10 +34,16 @@ msg = "unix-based systems";              % "unix" inside a string
 system('rm -rf /')                       % Actual system() call
 ```
 
-**String literal detection** handles:
-- Double-quoted strings: `"..."`
-- Single-quoted char arrays: `'...'` (but not transpose operators like `A'`)
-- MATLAB comments: `%` to end of line
+#### String Literal Processing
+
+The validator processes each line in the following order:
+
+1. Remove double-quoted strings `"..."`
+2. Remove single-quoted strings `'...'` (MATLAB char arrays)
+   - A quote preceded by `[a-zA-Z0-9_)]` is treated as a transpose operator, not a string delimiter
+3. Remove MATLAB comments (`%` to end of line)
+
+This is a best-effort heuristic without a full MATLAB parser and handles the common cases reliably.
 
 ### Customizing the Blocklist
 
@@ -58,8 +64,6 @@ security:
     - "python"
 ```
 
-Modify the list to add or remove functions as needed for your deployment.
-
 ## Workspace Isolation
 
 When `workspace_isolation: true` (default), the server runs these commands between sessions:
@@ -74,8 +78,6 @@ restoredefaultpath;
 
 This ensures one user's variables, functions, and file handles don't leak to another user.
 
-**Engine affinity:** Set `engine_affinity: true` if you need workspace persistence across multiple calls within a single session (user-specific engine pinning). The default is `false` for isolation.
-
 ## Upload Protection
 
 - **Size limit:** Configurable via `max_upload_size_mb` (default 100MB)
@@ -83,40 +85,13 @@ This ensures one user's variables, functions, and file handles don't leak to ano
   - Path traversal sequences (`..`)
   - Characters outside `[a-zA-Z0-9._-]`
   - Empty strings
-- **Temp directory isolation:** Files are uploaded to session-specific temp directories under `temp_dir` (default `./temp`)
-- **Cleanup:** Uploaded files are deleted when sessions end if `temp_cleanup_on_disconnect: true` (default)
-
-### Sanitization Details
-
-The `sanitize_filename()` method enforces a strict allowlist:
-
-```yaml
-security:
-  # Filenames like "data.csv", "output_2024.txt", "file-v1.0.mat" are OK
-  # Filenames like "../../etc/passwd", "file\name.txt", "file@#$.txt" are blocked
-```
-
-## Code Checking
-
-Static code analysis is available to detect issues before execution:
-
-```yaml
-code_checker:
-  enabled: true
-  auto_check_before_execute: false  # Set true to check all code automatically
-  severity_levels: ["error", "warning"]
-```
-
-When enabled, the code checker scans MATLAB code for:
-- Blocked functions (same as security blocklist)
-- Common style issues and potential errors
-- The `auto_check_before_execute` flag allows automatic pre-flight checks
+- **Temp directory isolation:** Files are uploaded to session-specific temp directories
 
 ## SSE Transport Security
 
 When using SSE transport for multi-user deployments:
 
-1. **Set `require_proxy_auth: true`** in config — this is a flag that acknowledges you've set up proper auth
+1. **Set `require_proxy_auth: true`** in config — this is a flag that acknowledges you've set up proper authentication
 2. **Put the server behind a reverse proxy** (nginx, Caddy, Traefik) with authentication
 3. **Do NOT expose the SSE port directly** to the internet
 
@@ -132,31 +107,25 @@ server:
 
 The server logs a warning at startup if SSE is enabled without `require_proxy_auth: true`.
 
-## Session and Job Cleanup
+## Session and Resource Cleanup
 
 - **Session timeout:** Sessions expire after `session_timeout` seconds of inactivity (default 3600 seconds / 1 hour)
+- **Temp file cleanup:** Files are deleted when sessions end (`temp_cleanup_on_disconnect: true`)
 - **Job retention:** Completed job metadata is pruned after `job_retention_seconds` (default 86400 seconds / 24 hours)
-- **Temp cleanup:** Uploaded files and session temp directories are deleted when sessions end if `temp_cleanup_on_disconnect: true`
-- **Graceful shutdown:** Long-running jobs are allowed up to `drain_timeout_seconds` to complete before server shutdown (default 300 seconds)
+- **Maximum sessions:** Server supports up to `max_sessions` concurrent sessions (default 50)
 
-## Execution Limits
+## Code Checking
 
-- **Hard execution limit:** Any job that exceeds `max_execution_time` is terminated (default 86400 seconds / 24 hours)
-- **Sync timeout:** Jobs promoted to async after `sync_timeout` seconds without output (default 30 seconds)
+The optional code checker (`code_checker.enabled: true`) can validate MATLAB code before execution:
 
-## Security Best Practices
+- **Auto-check:** Enable with `auto_check_before_execute: true` to automatically validate code before it runs
+- **Severity levels:** Filter checks by severity (error, warning)
+- **Independent of blocklist:** The code checker is separate from the function blocklist and can be enabled/disabled independently
+
+## Recommendations
 
 | Scenario | Recommendations |
 |----------|----------------|
-| **Personal use** | Default config is fine. stdio transport, default blocklist |
-| **Team server** | SSE + reverse proxy + auth. Review the blocklist for your toolboxes. Enable `code_checker.auto_check_before_execute` |
-| **Production** | SSE + reverse proxy + TLS + auth. `require_proxy_auth: true`. Review blocklist. Enable code checking. Set appropriate `max_execution_time` and `session_timeout`. Monitor using the built-in monitoring/dashboard (`monitoring.dashboard_enabled: true`) |
-
-### General Hardening
-
-- **Keep blocklist updated:** Add any dangerous functions specific to your installation
-- **Restrict toolboxes:** Use `toolboxes.mode: "whitelist"` to limit available functionality
-- **Monitor execution:** Enable `monitoring.enabled: true` and periodically review the metrics dashboard
-- **Validate paths:** Ensure `result_dir` and `temp_dir` are on filesystems with proper permissions
-- **Log review:** Monitor `log_file` for warnings about blocked functions or security violations
-- **Custom tools:** If using custom MATLAB functions, review them for security implications before adding to `custom_tools.config_file`
+| **Personal use** | Default config is fine. stdio transport, basic blocklist |
+| **Team server** | SSE + reverse proxy + auth. Review the default blocklist for your use case. Enable `workspace_isolation` |
+| **Production** | SSE + reverse proxy + TLS + auth. `require_proxy_auth: true`. Review blocklist for your use case. Set `max_sessions` based on capacity. Enable monitoring and logging |
