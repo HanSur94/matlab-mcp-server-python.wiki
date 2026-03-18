@@ -9,7 +9,7 @@ AI Agent (Claude, Cursor, Copilot, etc.)
        ▼
 ┌─────────────────────────────────┐
 │   MCP Server (FastMCP)           │
-│   ├─ 14 built-in tools           │
+│   ├─ 20 built-in tools           │
 │   ├─ Custom tools (from YAML)    │
 │   ├─ Session manager             │
 │   ├─ Security validator          │
@@ -20,14 +20,15 @@ AI Agent (Claude, Cursor, Copilot, etc.)
 │   Job Executor                    │
 │   ├─ Hybrid sync/async execution  │
 │   ├─ Timeout-based promotion      │
-│   └─ Progress injection           │
+│   ├─ Job context injection        │
+│   └─ Background task monitoring   │
 └──────────┬──────────────────────┘
            │
 ┌──────────▼──────────────────────┐
 │   Engine Pool Manager             │
 │   ├─ Elastic scaling (min→max)    │
 │   ├─ Health checks                │
-│   ├─ Proactive warmup             │
+│   ├─ Workspace isolation          │
 │   └─ Idle scale-down              │
 └──────────┬──────────────────────┘
            │
@@ -43,82 +44,107 @@ AI Agent (Claude, Cursor, Copilot, etc.)
 
 The entry point. Uses [FastMCP](https://github.com/jlowin/fastmcp) to handle MCP protocol details. Responsibilities:
 
-- Register all 14 tools + custom tools
+- Register all 20 built-in tools + custom tools from YAML
+- Create and manage core components: `EnginePoolManager`, `JobTracker`, `JobExecutor`, `SessionManager`, `SecurityValidator`
 - Manage server lifecycle (startup, shutdown, drain)
 - Route tool calls to implementation modules
-- Run background tasks (health checks, cleanup)
+- Handle session identification (stdio uses `"default"` session; SSE uses context's `session_id`)
+- Run background tasks (health checks, session cleanup, monitoring)
+- Optionally initialize metrics collector and monitoring store when `monitoring.enabled=true`
 
 ### Engine Pool Manager (`pool/manager.py`)
 
-Manages a pool of MATLAB engine instances:
+Manages a pool of MATLAB engine instances with elastic scaling:
 
-- **Elastic scaling:** Starts with `min_engines`, scales up to `max_engines` under load
-- **Proactive warmup:** When utilization exceeds `proactive_warmup_threshold` (80%), starts a new engine before it's needed
+- **Startup:** Initializes `min_engines` engines in parallel on server start
+- **Acquisition:** Returns an available engine immediately; if none available but under `max_engines`, starts a new one; if at capacity, waits for one to become available
+- **State tracking:** Each engine is marked busy or idle
+- **Health checks:** Periodic `1+1` eval to verify engines are responsive. Unhealthy engines are stopped and replaced
 - **Scale-down:** Engines idle longer than `scale_down_idle_timeout` (15 min) are stopped, down to `min_engines`
-- **Health checks:** Periodic `1+1` eval to verify engines are responsive. Unhealthy engines are replaced
-- **Queue:** Requests wait in an async queue when all engines are busy
+- **Queue:** Maintains an async queue of available engines for FIFO acquire/release
 
 ### Engine Wrapper (`pool/engine.py`)
 
-Wraps a single `matlab.engine` instance:
+Wraps a single `matlab.engine` instance with lifecycle and execution control:
 
-- Start/stop lifecycle
-- Execute code (sync or background)
-- Workspace reset between sessions
-- Health check ping
-- State tracking (idle, busy, error)
+- **State tracking:** Maintains `EngineState` enum (STOPPED, STARTING, IDLE, BUSY)
+- **Lifecycle:** `start()` launches MATLAB, applies `default_paths`, runs `startup_commands`; `stop()` cleanly quits
+- **Execution:** `execute()` method supports sync/background code evaluation with optional stdout/stderr capture
+- **Workspace reset:** `reset_workspace()` clears all variables/functions, closes files, restores paths, and re-runs startup commands between jobs
+- **Health checks:** `health_check()` runs trivial eval to confirm responsiveness
+- **Idle tracking:** Monitors time since last transition to IDLE state
 
 ### Job Executor (`jobs/executor.py`)
 
-Hybrid sync/async execution:
+Orchestrates the full lifecycle of a MATLAB code execution request:
 
-1. Code is security-checked (blocked functions scan)
-2. Job context is injected (`__mcp_job_id__`, `MCP_TEMP_DIR`)
-3. Execution starts synchronously
-4. If `sync_timeout` exceeded → auto-promote to async, return `job_id`
-5. Background task monitors completion, stores result
+1. **Job creation:** Creates a job record in `JobTracker`
+2. **Engine acquisition:** Acquires an engine from the pool
+3. **Context injection:** Injects job metadata (`__mcp_job_id__`, `__mcp_temp_dir__`, `__mcp_session_id__`) into MATLAB workspace
+4. **Background execution:** Launches code with `engine.execute(code, background=True)` and captures stdout/stderr
+5. **Sync/async decision:**
+   - Waits up to `sync_timeout` seconds for completion
+   - If done: returns result inline with `status="completed"`
+   - If timeout: promotes to async background task (status="pending") and monitors completion asynchronously
+6. **Error handling:** Catches execution exceptions, marks job failed, releases engine
+7. **Result building:** Calls `_build_result()` to format output, variables, figures, and files
+8. **Metrics collection:** Records events (job_created, job_completed, job_failed) when collector is enabled
 
 ### Job Tracker (`jobs/tracker.py`)
 
 In-memory store for job metadata:
 
-- Create/get/list/cancel jobs
+- Create/get/list/cancel jobs with unique `job_id`
+- Store job state (PENDING, RUNNING, COMPLETED, FAILED, CANCELLED)
 - Prune completed jobs older than `job_retention_seconds`
-- Thread-safe with asyncio locks
+- Thread-safe operations using asyncio locks
 
 ### Session Manager (`session/manager.py`)
 
-Per-user session isolation:
+Per-user session isolation with temporary directory management:
 
-- Each session gets a unique temp directory
-- Workspace cleared between sessions (when `workspace_isolation=true`)
-- Expired sessions cleaned up after `session_timeout`
-- stdio transport uses a single "default" session
+- **Session creation:** Each session gets a unique ID and temporary directory under `config.execution.temp_dir`
+- **Default session:** stdio transport uses a single `"default"` session for backward compatibility
+- **Session lookup:** SSE transport uses context's `session_id` to route requests to appropriate session
+- **Idle tracking:** Sessions maintain `last_active` timestamp
+- **Session expiration:** `cleanup_expired()` removes sessions idle beyond `session_timeout` (skipping sessions with active jobs)
+- **Resource cleanup:** Destroys temp directories when sessions are removed
+- **Max sessions:** Enforces `max_sessions` limit to prevent unbounded growth
 
 ### Security Validator (`security/validator.py`)
 
 Pre-execution security checks:
 
-- **Function blocklist:** Scans code for blocked functions (`system`, `unix`, `dos`, `!`). Smart enough to strip string literals and comments first to avoid false positives
-- **Filename sanitization:** Prevents path traversal in upload filenames
-- **Upload size limits:** Enforces `max_upload_size_mb`
+- **Function blocklist:** Scans code for blocked functions (`system`, `unix`, `dos`, `!`, `eval`, `feval`, `evalc`, `evalin`, `assignin`, `perl`, `python`). Smart scanning strips string literals and comments first to avoid false positives
+- **Filename sanitization:** Prevents path traversal in upload filenames via `pathlib.Path.resolve()`
+- **Upload size limits:** Enforces `max_upload_size_mb` on file uploads
+- **Metrics recording:** Records security check events when collector is enabled
 
 ### Result Formatter (`output/formatter.py`)
 
 Structures tool responses:
 
-- Text output formatting with length limits
-- Variable formatting from workspace queries
-- Success/error response builders
-- Delegates to Plotly converter and thumbnail generator
+- **Text formatting:** Truncates output longer than `max_inline_text_length`; saves full text to file if truncated and save_dir provided
+- **Variable formatting:** Summarizes workspace variables with name, type, size; includes value for small items, omits for large arrays
+- **Success response:** Builds structured dict with status, job_id, output, variables, figures, files, warnings, execution_time
+- **Error response:** Builds error dict with status, job_id, error_type, message, matlab_id (if available), execution_time
 
-### Plotly Converter (`output/plotly_convert.py` + `matlab_helpers/mcp_fig2plotly.m`)
+### Plotly Converter (`output/plotly_convert.py`, `output/plotly_style_mapper.py`, `matlab_helpers/mcp_extract_props.m`)
 
 Converts MATLAB figures to interactive Plotly JSON:
 
-1. MATLAB-side: `mcp_fig2plotly.m` extracts plot data (line, scatter, bar, histogram, surface, image)
-2. Python-side: `load_plotly_json()` reads the saved JSON file
-3. Result includes: Plotly JSON + static PNG + optional thumbnail
+1. **MATLAB-side extraction:** `mcp_extract_props.m` extracts raw figure properties (line objects, scatter plots, bar charts, histograms, surface plots, images) and saves as JSON
+2. **Python-side style mapping:** `plotly_style_mapper.py` converts MATLAB styles (line styles, markers, colormaps, fonts, colors) to Plotly equivalents
+3. **WebGL optimization:** Automatically uses WebGL rendering for large datasets (10,000+ points)
+4. **Result composition:** `plotly_convert.py` reads saved JSON, returns Plotly JSON + static PNG + optional thumbnail
+
+### Monitoring (`monitoring/collector.py`, `monitoring/store.py`)
+
+Optional metrics collection and reporting (enabled via `monitoring.enabled=true`):
+
+- **Event recording:** `MetricsCollector` records system events (engine_scale_up, job_completed, job_failed, session_created, etc.)
+- **Time-series storage:** `MetricsStore` persists events with timestamps for historical analysis
+- **Reporting:** Metrics accessible via admin tools and logs
 
 ## Data Flow
 
@@ -126,29 +152,43 @@ Converts MATLAB figures to interactive Plotly JSON:
 
 ```
 Agent → execute_code("x = magic(3)")
-  → Security check (OK)
-  → Acquire engine from pool
-  → Inject job context
-  → Engine.eval("x = magic(3)")
-  → Complete in <30s
-  → Format result
-  → Release engine
-  → Return result to agent
+  → Security validator.check_code() (OK)
+  → JobExecutor.execute() creates job
+  → Pool.acquire() gets engine
+  → Inject job context into MATLAB workspace
+  → Engine.execute(code, background=True) with stdout/stderr capture
+  → Wait sync_timeout (default 30s)
+  → Execution completes in <30s
+  → ResultFormatter.build_success_response() structures result
+  → Pool.release() resets workspace and returns engine
+  → Return {status: "completed", job_id: "...", output: {...}, ...}
 ```
 
 ### Async Promotion
 
 ```
 Agent → execute_code("long_simulation()")
-  → Security check (OK)
-  → Acquire engine
-  → Engine.eval (background=True)
-  → 30s timeout exceeded
-  → Return {job_id: "abc123", status: "running"}
-  → Agent polls get_job_status("abc123") → progress: 45%
-  → Agent polls get_job_status("abc123") → progress: 90%
-  → Agent calls get_job_result("abc123") → full result
-  → Engine released
+  → Security validator.check_code() (OK)
+  → JobExecutor.execute() creates job
+  → Pool.acquire() gets engine
+  → Inject job context into MATLAB workspace
+  → Engine.execute(code, background=True) starts background future
+  → Wait sync_timeout (default 30s)
+  → Timeout exceeded → promote to async
+  → Create background task: JobExecutor._wait_for_completion()
+  → Return {status: "pending", job_id: "abc123"}
+  → Engine held by background task
+  →
+  → Agent calls get_job_status("abc123")
+  → JobTracker returns {status: "running", progress: 45%}
+  →
+  → Agent calls get_job_status("abc123")
+  → JobTracker returns {status: "running", progress: 90%}
+  →
+  → Agent calls get_job_result("abc123")
+  → Background task completes, builds result
+  → JobTracker.get_job() returns {status: "completed", output: {...}, ...}
+  → Pool.release() resets workspace and returns engine
 ```
 
 ## Transport Modes
@@ -157,11 +197,14 @@ Agent → execute_code("long_simulation()")
 
 - One agent, one session
 - Communication via stdin/stdout
-- Simplest setup, no network
+- Uses fixed `"default"` session ID
+- Simplest setup, no network, suitable for local Claude/Cursor/Copilot integration
 
 ### SSE (Server-Sent Events)
 
 - Multiple agents, multiple sessions
 - HTTP-based, supports remote connections
-- Session isolation via session IDs
-- **Production:** Put behind a reverse proxy with auth (`require_proxy_auth: true`)
+- Session isolation via context's `session_id` from request
+- Each session gets its own temporary directory
+- **Production:** Put behind a reverse proxy with authentication (`require_proxy_auth: true`)
+- Security warning logged if SSE enabled without `require_proxy_auth=true`
