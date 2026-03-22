@@ -34,26 +34,12 @@ msg = "unix-based systems";              % "unix" inside a string
 system('rm -rf /')                       % Actual system() call
 ```
 
-#### String Literal Processing
-
-The validator processes each line in order:
-
-1. Remove double-quoted strings (`"..."`)
-2. Remove single-quoted strings (`'...'`), except when used as a transpose operator (preceded by `[a-zA-Z0-9_)]`)
-3. Remove MATLAB comments (`%` to end of line)
-
-This approach handles the common cases without requiring a full MATLAB parser.
-
-#### Shell Escape Detection
-
-The shell escape operator `!` is detected by checking if a line (after stripping whitespace) begins with `!`.
-
 ### Customizing the Blocklist
 
 ```yaml
 security:
   blocked_functions_enabled: true  # Set false to disable entirely
-  blocked_functions:               # These are the defaults:
+  blocked_functions:       # These are the defaults:
     - "system"
     - "unix"
     - "dos"
@@ -65,34 +51,12 @@ security:
     - "assignin"
     - "perl"
     - "python"
+    - "web"               # Add more as needed
 ```
-
-## Filename Sanitization
-
-Uploaded files are validated to prevent security issues:
-
-- **Path traversal protection:** Filenames cannot contain `..` sequences
-- **Character whitelist:** Only `[a-zA-Z0-9._-]` are allowed
-- **Empty filename rejection:** Filenames must not be empty
-
-Examples:
-```
-✓ report.txt
-✓ data_2024-01-15.csv
-✗ ../../../etc/passwd      (path traversal)
-✗ file@name.txt            (invalid character @)
-✗ (empty)                  (empty filename)
-```
-
-## Upload Protection
-
-- **Size limit:** Configurable via `max_upload_size_mb` (default 100MB)
-- **Temp directory isolation:** Files are uploaded to session-specific temp directories
-- **Cleanup:** Temporary files are deleted when sessions end (`temp_cleanup_on_disconnect: true`)
 
 ## Workspace Isolation
 
-When `workspace_isolation: true` (default), the server runs the following commands between sessions to prevent data leakage:
+When `workspace_isolation: true` (default), the server runs these commands between sessions:
 
 ```matlab
 clear all;
@@ -104,7 +68,11 @@ restoredefaultpath;
 
 This ensures one user's variables, functions, and file handles don't leak to another user.
 
-**Note:** If `engine_affinity: true`, a session may remain pinned to a single engine for workspace persistence, bypassing isolation between that session's requests.
+## Upload Protection
+
+- **Size limit:** Configurable via `max_upload_size_mb` (default 100MB)
+- **Filename sanitization:** Rejects filenames with path traversal (`../../etc/passwd` is rejected) or characters outside `[a-zA-Z0-9._-]`
+- **Temp directory isolation:** Files are uploaded to session-specific temp directories
 
 ## SSE Transport Security
 
@@ -128,19 +96,14 @@ The server logs a warning at startup if SSE is enabled without `require_proxy_au
 
 ## Session Cleanup
 
-- Sessions expire after `session_timeout` seconds of inactivity (default 3600 seconds / 1 hour)
+- Sessions expire after `session_timeout` seconds of inactivity (default 1 hour)
 - Temp files are deleted when sessions end (`temp_cleanup_on_disconnect: true`)
-- Completed job metadata is pruned after `job_retention_seconds` (default 86400 seconds / 24 hours)
-- Maximum concurrent sessions limited by `max_sessions` (default 50)
-
-## Security Event Logging
-
-Security violations (blocked functions, invalid filenames, etc.) are logged at warning level and optionally collected via an event collector. Use these logs to monitor for misuse patterns.
+- Completed job metadata is pruned after `job_retention_seconds` (default 24 hours)
 
 ## Recommendations
 
 | Scenario | Recommendations |
 |----------|----------------|
 | **Personal use** | Default config is fine. stdio transport, basic blocklist |
-| **Team server** | SSE + reverse proxy + auth. Review the default blocklist for your use case. Set `workspace_isolation: true`. |
-| **Production** | SSE + reverse proxy + TLS + auth. `require_proxy_auth: true`. Review blocklist for your use case. Enable monitoring. Set `workspace_isolation: true` and `engine_affinity: false`. |
+| **Team server** | SSE + reverse proxy + auth. Review the default blocklist for your use case |
+| **Production** | SSE + reverse proxy + TLS + auth. `require_proxy_auth: true`. Review blocklist for your use case |
