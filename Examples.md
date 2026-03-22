@@ -1,3 +1,4 @@
+```markdown
 # Examples
 
 Ready-to-run examples are in the [`examples/`](https://github.com/HanSur94/matlab-mcp-server-python/tree/master/examples) directory. You don't run these directly — ask your AI agent to execute them!
@@ -43,7 +44,7 @@ disp(x);
 
 ### Basic Statistics
 
-> "Show mean, standard deviation, median, min, and max of 10,000 random samples"
+> "Calculate mean, standard deviation, median, min, and max of random data"
 
 ```matlab
 data = randn(1, 10000);
@@ -56,7 +57,7 @@ fprintf('Max:    %.4f\n', max(data));
 
 ### String Operations
 
-> "Manipulate strings: convert to upper case, get length, reverse"
+> "Manipulate a string and show various operations"
 
 ```matlab
 name = 'MATLAB MCP Server';
@@ -67,7 +68,7 @@ fprintf('Reversed: %s\n', fliplr(name));
 
 ### Working with Tables
 
-> "Create a table with names, ages, and test scores"
+> "Create a table from arrays and compute summary statistics"
 
 ```matlab
 names = {'Alice'; 'Bob'; 'Charlie'; 'Diana'};
@@ -82,7 +83,7 @@ fprintf('Average score: %.1f\n', mean(T.Score));
 
 All figures are automatically converted to interactive Plotly JSON + static PNG.
 
-### Simple Line Plot
+### Line Plot
 
 > "Plot sin(x) from 0 to 2π"
 
@@ -99,7 +100,7 @@ grid on;
 
 ### Multiple Lines
 
-> "Plot sine, cosine, and their product together"
+> "Plot multiple trigonometric functions on the same graph"
 
 ```matlab
 x = linspace(0, 2*pi, 200);
@@ -115,7 +116,7 @@ grid on;
 
 ### Scatter Plot
 
-> "Create a scatter plot showing correlation between two variables"
+> "Create a scatter plot with 500 correlated random points"
 
 ```matlab
 n = 500;
@@ -145,7 +146,7 @@ grid on;
 
 ### Histogram
 
-> "Plot a histogram of 10,000 normally distributed samples"
+> "Plot a histogram of normally distributed data"
 
 ```matlab
 data = randn(10000, 1);
@@ -156,9 +157,9 @@ ylabel('Count');
 title('Normal Distribution (10,000 samples)');
 ```
 
-### 3D Surface Plot
+### 3D Surface
 
-> "Show the peaks function as a 3D surface"
+> "Show me the peaks function as a 3D surface"
 
 ```matlab
 [X, Y] = meshgrid(-3:0.1:3, -3:0.1:3);
@@ -191,7 +192,7 @@ sgtitle('Signal Frequencies');
 
 ### Heatmap
 
-> "Create and visualize a random heatmap"
+> "Display a heatmap of random data"
 
 ```matlab
 data = rand(20, 20);
@@ -206,7 +207,7 @@ xlabel('Column'); ylabel('Row');
 
 ### Basic FFT Analysis
 
-> "Generate a 440Hz + 880Hz signal, add noise, and analyze the frequency spectrum"
+> "Generate a signal with two frequency components, compute FFT, and visualize"
 
 ```matlab
 fs = 8000;                    % Sample rate
@@ -235,9 +236,9 @@ title('Frequency Spectrum');
 xlim([0 2000]);
 ```
 
-### Butterworth Low-Pass Filter
+### Digital Filtering
 
-> "Apply a 6th-order Butterworth filter with 1kHz cutoff to remove noise" *(requires Signal Processing Toolbox)*
+> "Apply a Butterworth low-pass filter to noisy data (requires Signal Processing Toolbox)"
 
 ```matlab
 fs = 8000;
@@ -258,9 +259,9 @@ plot(t*1000, filtered); title('Filtered Signal');
 xlabel('Time (ms)');
 ```
 
-### Spectrogram of Chirp Signal
+### Spectrogram
 
-> "Visualize a chirp signal (frequency sweep 100–2000 Hz) as a spectrogram" *(requires Signal Processing Toolbox)*
+> "Analyze a chirp signal that sweeps from 100 Hz to 2000 Hz (requires Signal Processing Toolbox)"
 
 ```matlab
 fs = 8000;
@@ -277,9 +278,9 @@ colorbar;
 
 ## Long-Running Jobs (Async)
 
-Jobs that exceed `sync_timeout` are automatically promoted to async. Use `mcp_progress()` to report progress.
+Jobs that exceed `sync_timeout` (default 30 seconds) are automatically promoted to async. Use `mcp_progress()` to report progress from within the job.
 
-### Monte Carlo Pi Estimation
+### Monte Carlo Simulation
 
 > "Run a Monte Carlo simulation with 1 million trials to estimate π"
 
@@ -309,7 +310,7 @@ The agent gets a job ID immediately and can poll progress:
 
 ### Large Matrix Computation
 
-> "Create a 5000×5000 matrix and compute its SVD and condition number"
+> "Create a large random matrix, compute its SVD, and show singular values"
 
 ```matlab
 n = 5000;
@@ -322,9 +323,9 @@ disp(diag(S(1:5, 1:5))');
 fprintf('Condition number: %.2e\n', cond(A));
 ```
 
-### Iterative Solver with Progress Tracking
+### Iterative Solver with Progress
 
-> "Solve a large linear system iteratively using Jacobi method with progress reporting"
+> "Solve a linear system using Gauss-Seidel iteration with progress reporting"
 
 ```matlab
 n = 1000;
@@ -433,3 +434,4 @@ sessions:
 ```
 
 See the full [`examples/`](https://github.com/HanSur94/matlab-mcp-server-python/tree/master/examples) directory for more.
+```

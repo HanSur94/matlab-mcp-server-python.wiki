@@ -5,7 +5,7 @@ Long-running MATLAB code is automatically handled through the async job system.
 ## How It Works
 
 1. You call `execute_code` with your MATLAB code
-2. The server starts executing synchronously
+2. The server starts executing synchronously in a background task
 3. If execution exceeds `sync_timeout` (default 30 seconds), the job is **promoted to async**
 4. You get back a `job_id` immediately
 5. Poll `get_job_status` for progress updates
@@ -19,46 +19,56 @@ PENDING → RUNNING → COMPLETED
                   → CANCELLED
 ```
 
-### Sync Execution
+### State Transitions
 
-When you submit code:
-1. A job is created in PENDING state
-2. An engine is acquired from the pool
-3. Job context is injected into the MATLAB workspace (including `__mcp_job_id__` and `__mcp_temp_dir__`)
-4. Code executes in the background with `background=True`
-5. The server waits up to `sync_timeout` seconds for completion
+- **PENDING**: Job created, waiting for engine acquisition and execution start
+- **RUNNING**: Engine acquired, code execution in progress
+- **COMPLETED**: Code execution finished successfully with result
+- **FAILED**: Code execution raised an error (MATLAB or system error)
+- **CANCELLED**: Job was explicitly cancelled via `cancel_job`
 
-**Result:** If the future completes within the timeout, the result is returned inline with `status: "completed"` (no polling needed).
+## Sync vs. Async Execution
 
-### Async Promotion
+### Synchronous Execution (< sync_timeout)
 
-When execution exceeds `sync_timeout`:
-1. The job transitions to background execution
-2. The server returns immediately with `status: "pending"` and the `job_id`
-3. A background task continues monitoring the job
-4. You must poll `get_job_status` to track progress and completion
+When your code completes within `sync_timeout` (default 30 seconds):
 
-**Result:** Asynchronous background task handles job lifecycle; client polls for updates.
+1. Code executes in a background task with stdout/stderr capture
+2. Server waits for completion
+3. Result returned immediately with `status: "completed"`
+4. No polling required
 
-### Job Status Polling
-
-Use `get_job_status` to check progress:
-
-```
-→ get_job_status(job_id)
-← {
-    status: "running",
-    progress: 25,
-    message: "Processed 250000/1000000 items",
-    elapsed_seconds: 12.5
-  }
+**Response example:**
+```json
+{
+  "status": "completed",
+  "job_id": "j-abc123",
+  "text": "0.5023"
+}
 ```
 
-Repeat polling until `status` is one of: `"completed"`, `"failed"`, or `"cancelled"`.
+### Asynchronous Promotion (>= sync_timeout)
+
+When code exceeds `sync_timeout`:
+
+1. Server stops waiting and returns immediately with `status: "pending"`
+2. Code continues executing in the background
+3. You must poll `get_job_status` to monitor progress
+4. Call `get_job_result` when ready to retrieve the result
+
+**Initial response:**
+```json
+{
+  "status": "pending",
+  "job_id": "j-abc123"
+}
+```
+
+After promotion, the job continues running in the background while you poll for status.
 
 ## Progress Reporting
 
-Use the `mcp_progress()` helper function in your MATLAB code to report progress back to the agent:
+Use the `mcp_progress()` helper function in your MATLAB code to report progress back to the agent. This is especially useful for long-running jobs:
 
 ```matlab
 mcp_progress(__mcp_job_id__, percentage, message)
@@ -91,74 +101,97 @@ get_job_status → {status: "running", progress: 100, message: "Processed 100000
 get_job_result → {status: "completed", text: "0.5023"}
 ```
 
-### How Progress Works Internally
+## How Progress Works Internally
 
-1. `mcp_progress()` writes a JSON file to `__mcp_temp_dir__/<job_id>.progress`
+1. `mcp_progress.m` writes a JSON file to `__mcp_temp_dir__/<job_id>.progress`
 2. `get_job_status` reads this file and includes progress in the response
-3. The file is cleaned up when the job completes
+3. The file is cleaned up when the job reaches a terminal state (completed, failed, or cancelled)
+
+## Job Status Polling
+
+Use `get_job_status` to check on a job's progress:
+
+```json
+{
+  "status": "running",
+  "progress": 45,
+  "message": "Processing batch 3 of 7"
+}
+```
+
+Or when complete:
+
+```json
+{
+  "status": "completed",
+  "progress": 100
+}
+```
 
 ## Job Result Retrieval
 
-Use `get_job_result` to retrieve the full result of a completed job:
+Call `get_job_result` to retrieve the full result of a completed job:
 
-```
-→ get_job_result(job_id)
-← {
-    status: "completed",
-    text: "0.5023",
-    variables: {...}
+```json
+{
+  "status": "completed",
+  "text": "0.5023",
+  "variables": {
+    "mean_result": 0.5023
   }
+}
 ```
 
 For failed jobs:
-```
-← {
-    status: "failed",
-    error: {
-        type: "MATLAB:UndefinedFunction",
-        message: "Undefined function or method 'process_item'",
-        matlab_id: "MATLAB:UndefinedFunction",
-        stack_trace: "Error in code (line 4)..."
-    }
-  }
-```
 
-**Note:** Results are retained in memory for `job_retention_seconds` (default 24 hours) after job completion.
+```json
+{
+  "status": "failed",
+  "error": {
+    "type": "MATLABExecutionException",
+    "message": "Undefined function or variable 'x'.",
+    "matlab_id": "MATLAB:UndefinedFunction",
+    "stack_trace": "Error in line 5: ..."
+  }
+}
+```
 
 ## Job Cancellation
 
-Use `cancel_job` to stop a pending or running job:
+Call `cancel_job` to stop a pending or running job:
 
-```
-→ cancel_job(job_id)
-← {status: "cancelled", job_id: "j-..."}
-```
+- If the job is **PENDING**: transitions immediately to CANCELLED
+- If the job is **RUNNING**: attempts to interrupt the background execution and transitions to CANCELLED
+- If the job is already **COMPLETED**, **FAILED**, or **CANCELLED**: no-op
 
-Once cancelled, the job transitions to CANCELLED state and the background task is cleaned up. Results cannot be retrieved from a cancelled job.
+Cancellation is best-effort; the underlying engine may not interrupt immediately.
 
-## Retention and Cleanup
+## Job Retention and Cleanup
 
-Job metadata is retained according to `job_retention_seconds` (default 86400 = 24 hours):
+Job metadata is retained in the tracker for a configurable duration after reaching a terminal state (COMPLETED, FAILED, or CANCELLED). This allows clients time to poll for results.
 
-- **Active jobs** (PENDING, RUNNING): Always retained while active
-- **Terminal jobs** (COMPLETED, FAILED, CANCELLED): Retained for 24 hours after completion
-- **Automatic pruning**: Expired jobs are removed by periodic cleanup; call `list_jobs` to see currently tracked jobs
+### How Cleanup Works
 
-To manually check which jobs exist:
-```
-→ list_jobs(session_id)
-← [job_1, job_2, ...]
-```
+- Jobs enter the retention period when they reach a terminal state
+- The `prune` operation (run periodically by the server) removes jobs older than `job_retention_seconds`
+- Default retention: 24 hours (86400 seconds)
+- After a job is pruned, it can no longer be queried
+
+### Tips for Production
+
+- **Set appropriate retention**: Balance between client query windows and memory usage
+- **Poll promptly**: Retrieve results before the retention period expires
+- **Monitor active jobs**: Use `list_jobs` to track pending/running jobs
 
 ## Job Management Tools
 
 | Tool | Description |
 |------|-------------|
-| `execute_code` | Submit MATLAB code for sync/async execution |
-| `get_job_status` | Current status, progress percentage, and message |
-| `get_job_result` | Full result of a completed job |
+| `execute_code` | Execute MATLAB code (sync or async promotion) |
+| `get_job_status` | Current status + progress percentage and message |
+| `get_job_result` | Full result of a completed job (or error details if failed) |
 | `cancel_job` | Cancel a pending or running job |
-| `list_jobs` | List all tracked jobs in a session |
+| `list_jobs` | List all jobs in the session (or globally) |
 
 ## Configuration
 
@@ -168,7 +201,7 @@ execution:
   max_execution_time: 86400  # Hard limit (24h)
 
 sessions:
-  job_retention_seconds: 86400  # Keep job metadata for 24h
+  job_retention_seconds: 86400  # Keep job metadata for 24h after terminal state
 ```
 
 ## Tips
@@ -178,4 +211,4 @@ sessions:
 - **Long code (hours):** Add `mcp_progress()` calls so the agent can report status
 - **Cancel:** Call `cancel_job` if you need to stop a running job
 - **Increase timeout:** Set `sync_timeout: 60` if most of your code takes 30-60s
-- **Elapsed time:** `get_job_status` includes `elapsed_seconds` to monitor long-running jobs
+- **Monitor engine load:** Check active jobs before submitting additional long-running tasks

@@ -4,15 +4,15 @@ Welcome to the **MATLAB MCP Server** wiki! This server connects any AI agent to 
 
 ## Quick Navigation
 
-- **[[Installation]]** — Prerequisites, MATLAB Engine API, server setup (Windows one-click installer, macOS/Linux from PyPI, Docker)
-- **[[Configuration]]** — Full YAML config reference with all options
-- **[[MCP Tools Reference]]** — All 20+ built-in tools with parameters and examples
-- **[[Custom Tools]]** — Expose your own `.m` functions as AI-callable tools
-- **[[Examples]]** — Ready-to-run MATLAB examples for common tasks
-- **[[Architecture]]** — System design, engine pool, async jobs, session model
+- **[[Installation]]** — Prerequisites, MATLAB Engine API, server setup (Windows one-click installer, macOS/Linux, Docker)
+- **[[Configuration]]** — Full YAML config reference with environment variable overrides
+- **[[MCP Tools Reference]]** — All built-in tools: code execution, async jobs, discovery, file management, monitoring
+- **[[Custom Tools]]** — Expose your `.m` functions as AI-callable tools via YAML
+- **[[Examples]]** — Ready-to-run MATLAB examples: signal processing, Monte Carlo, custom libraries
+- **[[Architecture]]** — System design, elastic engine pool, async jobs, session model
 - **[[Async Jobs]]** — Long-running jobs, progress reporting, job lifecycle
-- **[[Plotly Conversion]]** — Interactive figure rendering, style fidelity, supported plot types
-- **[[Security]]** — Function blocklist, workspace isolation, upload limits
+- **[[Plot Conversion]]** — MATLAB figures to interactive Plotly JSON, style preservation
+- **[[Security]]** — Workspace isolation, upload limits, function blocklist
 - **[[Troubleshooting]]** — Common issues and solutions
 - **[[FAQ]]** — Frequently asked questions
 
@@ -20,39 +20,46 @@ Welcome to the **MATLAB MCP Server** wiki! This server connects any AI agent to 
 
 A Python MCP server that gives AI agents (Claude, Cursor, Copilot, custom agents) the ability to:
 
-- **Execute MATLAB code** — sync for fast commands, async for long-running jobs
+- **Execute MATLAB code** — sync for fast commands, auto-async for long-running jobs
+- **Get interactive plots** — MATLAB figures auto-converted to interactive Plotly JSON with full style fidelity
 - **Discover toolboxes** — browse installed toolboxes, functions, and help text
 - **Check code quality** — run `checkcode`/`mlint` before execution
-- **Get interactive plots** — figures auto-converted to interactive Plotly JSON with full style preservation
-- **Use custom libraries** — expose your `.m`/`.mex` functions as first-class MCP tools
-- **Run long simulations** — hours-long jobs with progress reporting, while the agent keeps working
+- **Manage files** — upload data, read scripts, import `.mat`/`.csv`/`.json`/`.xlsx` files
+- **Use custom libraries** — expose your `.m`/`.mex` functions as first-class MCP tools with zero code changes
+- **Scale elastically** — 2–10+ MATLAB engines auto-scale based on demand
+- **Support multiple users** — per-user workspace isolation via SSE transport
 
 ## Key Features
 
 | Feature | Description |
 |---------|-------------|
-| Execute MATLAB code | Sync for fast commands, auto-async for long jobs (30s default threshold) |
-| Elastic engine pool | Scales 2-10+ engines based on demand |
+| Execute MATLAB code | Sync for fast commands, auto-async for jobs >30s |
+| Elastic engine pool | Scales 2–10+ engines based on demand |
+| Interactive Plotly plots | Line, scatter, bar, area, subplots; line styles, markers, colors preserved |
+| Async job management | Long-running simulations, progress reporting, job polling |
 | Toolbox discovery | Browse installed toolboxes, functions, help text |
 | Code checker | Run `checkcode`/`mlint` before execution |
-| **Interactive Plotly plots** | Figures auto-converted to Plotly JSON with line styles, markers, colors, legends, subplots |
-| Multi-user (SSE) | Session isolation with per-user workspaces |
-| Custom tools | Expose your `.m` functions as MCP tools via YAML |
-| Progress reporting | Long jobs report percentage back to the agent |
+| Multi-user (SSE) | Per-user workspace isolation, shared server |
+| Custom tools | Expose `.m` functions as MCP tools via YAML |
+| File I/O | Upload data, read `.m` scripts, `.mat`, `.csv`, `.json`, `.xlsx`, images |
+| Monitoring | Pool stats, job metrics, server health, error logs |
+| One-click Windows install | Offline `install.bat` — no admin rights, no internet |
 | Cross-platform | Windows + macOS, MATLAB R2022b+ |
-| One-click Windows install | Offline `install.bat` — no admin rights needed |
 
 ## Supported Platforms
 
 | Platform | MATLAB Version | Transport | Notes |
-|----------|---|---|---|
-| macOS | R2022b+ | stdio, SSE | Full support |
-| Windows 10/11 | R2022b+ | stdio, SSE | One-click installer available |
-| Linux | R2022b+ | stdio, SSE | Docker support |
+|----------|---------------|-----------|-------|
+| macOS | R2022b+ | stdio, SSE | Intel & Apple Silicon |
+| Windows | R2022b+ | stdio, SSE | 10/11, Python 3.10–3.12 |
+| Linux | R2022b+ | stdio, SSE | With MATLAB Engine API installed |
+| Docker | R2022b+ | stdio, SSE | Mount your MATLAB installation |
 
 ## Quick Start
 
-**Windows (one-click):**
+### Install the Server
+
+**Windows (one-click, no admin):**
 ```cmd
 git clone https://github.com/HanSur94/matlab-mcp-server-python.git
 cd matlab-mcp-server-python
@@ -62,10 +69,20 @@ install.bat
 **macOS / Linux:**
 ```bash
 pip install matlab-mcp-python
-matlab-mcp
 ```
 
-**Connect to Claude Desktop:**
+### Run It
+
+```bash
+# Single user (stdio) — simplest
+matlab-mcp
+
+# Multi-user (SSE) — shared server
+matlab-mcp --transport sse
+```
+
+### Connect to Claude Desktop
+
 Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 ```json
 {
@@ -81,4 +98,4 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
 - [GitHub Issues](https://github.com/HanSur94/matlab-mcp-server-python/issues)
 - [README](https://github.com/HanSur94/matlab-mcp-server-python#readme)
-- [PyPI Package](https://pypi.org/project/matlab-mcp-python/)
+- [Full Wiki](https://github.com/HanSur94/matlab-mcp-server-python/wiki)

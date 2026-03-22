@@ -6,7 +6,7 @@ Expose your own MATLAB functions as first-class MCP tools. AI agents can discove
 
 1. Write your MATLAB function (`.m` file)
 2. Describe it in `custom_tools.yaml`
-3. The server loads and registers it as an MCP tool at startup
+3. The server registers it as an MCP tool at startup
 4. Agents see it alongside built-in tools
 
 ## Configuration
@@ -20,33 +20,36 @@ custom_tools:
 
 ## YAML Schema
 
+Each tool definition in `custom_tools.yaml` must include:
+
 ```yaml
 tools:
-  - name: tool_name                     # MCP tool name (what agents call)
-    matlab_function: pkg.func           # MATLAB function to call
-    description: "What it does"         # Shown to agents
-    parameters:                         # Optional list of parameters
+  - name: tool_name                    # MCP tool name (what agents call)
+    matlab_function: pkg.func          # MATLAB function to call
+    description: "What it does"        # Shown to agents
+    parameters:                        # List of parameter definitions
       - name: param_name
-        type: str                       # Parameter type (see table below)
-        required: true                  # or false
-        description: "Parameter help"   # Optional description shown to agent
-        default: value                  # Default if not required
-    returns: "Description of return value"  # Optional description of return value
+        type: string                   # Parameter type (see table below)
+        required: true                 # or false
+        description: "What this parameter does"  # Optional, shown to agents
+      - name: optional_param
+        type: double
+        default: 1.0                   # Default value if not provided
+    returns: "Description of return value"  # What the function returns
 ```
 
 ## Parameter Types
 
 | YAML Type | Aliases | Python Type | Notes |
 |-----------|---------|-------------|-------|
-| `str` | `string` | `str` | String parameter |
-| `int` | `integer` | `int` | Integer parameter |
-| `float` | `number` | `float` | Floating-point parameter |
-| `double` | — | `float` | Alias for float (MATLAB convention) |
-| `bool` | `boolean` | `bool` | Boolean parameter |
-| `logical` | — | `bool` | Alias for bool (MATLAB convention) |
-| `list` | — | `list` | List/array parameter |
-| `dict` | — | `dict` | Dictionary/struct parameter |
-| `any` | — | `Any` | Any type (no validation) |
+| `string` | `str` | `str` | Text input |
+| `float` | `number` | `float` | Floating-point numbers |
+| `double` | — | `float` | Alias for `float` |
+| `int` | `integer` | `int` | Integer numbers |
+| `bool` | `boolean`, `logical` | `bool` | True/false values |
+| `list` | — | `list` | Array/list input |
+| `dict` | — | `dict` | Structured data (key-value) |
+| `any` | — | `Any` | Accept any type |
 
 ## Complete Example
 
@@ -125,16 +128,24 @@ The server:
 
 ## Loading and Registration at Startup
 
-When the MCP server starts:
+When the MATLAB MCP server starts:
 
-1. The `config.yaml` is parsed for the `custom_tools.config_file` setting
-2. The YAML file is loaded using `load_custom_tools()`
-3. Each tool definition is validated against the `CustomToolDef` schema
-4. For each valid tool, `make_custom_tool_handler()` creates an async handler function with the proper `inspect.Signature`
-5. The handler is registered with FastMCP via `server.tool()` decorator
-6. Invalid tool definitions are logged as warnings and skipped
+1. **Config Loading:** The server reads `custom_tools.config_file` from `config.yaml`
+2. **YAML Parsing:** `load_custom_tools()` parses the YAML file and validates each tool definition using `CustomToolDef` pydantic model
+3. **Parameter Validation:** Each parameter is validated:
+   - Type must be a recognized YAML type (string, int, float, bool, list, dict, any)
+   - Required parameters must not have defaults
+   - Default values are type-checked
+4. **Handler Generation:** For each valid tool, `make_custom_tool_handler()` creates an async handler function with:
+   - Proper `inspect.Signature` for FastMCP introspection
+   - Parameter validation using type hints
+   - Error handling and structured error responses
+5. **Tool Registration:** Each handler is registered with FastMCP as a tool, making it discoverable by agents
 
-If the custom tools config file does not exist or contains no `tools` section, an empty list is returned and no custom tools are registered.
+**Error Handling:**
+- If the YAML file is missing, an empty tool list is returned (no error)
+- If a tool definition is invalid, a warning is logged and that tool is skipped
+- If a MATLAB function throws an error, the server returns a structured error response to the agent
 
 ## Multiple Tools
 
@@ -147,7 +158,7 @@ tools:
       - name: signal_path
         type: string
         required: true
-        description: "Path to the signal file"
+        description: "Path to the signal data file (.mat)"
     returns: "Frequency analysis struct"
 
   - name: train_model
@@ -157,7 +168,7 @@ tools:
       - name: dataset_path
         type: string
         required: true
-        description: "Path to training data (.mat or .csv)"
+        description: "Path to the training data (.mat or .csv)"
       - name: model_type
         type: string
         default: "svm"
@@ -188,7 +199,7 @@ tools:
 
   - name: compute_statistics
     matlab_function: stats.compute_summary
-    description: "Compute summary statistics for a data file"
+    description: "Compute summary statistics for a .mat data file"
     parameters:
       - name: data_path
         type: string
@@ -200,9 +211,9 @@ tools:
 ## Tips
 
 - **Function names with packages:** Use `pkg.func` notation to call functions in MATLAB packages (e.g., `+mylib/analyze_signal.m` → `mylib.analyze_signal`)
-- **Parameter descriptions:** Include a `description` field for each parameter to help agents understand what each parameter does
-- **MATLAB conventions:** Use `double` and `logical` type aliases to match MATLAB naming conventions
 - **MEX files:** Custom tools work with `.mex` files too — just reference the function name without the extension
+- **Parameter descriptions:** Include a `description` field for each parameter to help agents understand what each parameter does
+- **Type consistency:** Ensure parameter types match MATLAB function expectations. Use `logical` for MATLAB boolean values
 - **Error handling:** If the MATLAB function throws an error, the MCP server returns a structured error response to the agent
 - **Testing:** Test your functions in MATLAB first before exposing them as tools
-- **Type validation:** The server validates all parameters against their declared types before calling the MATLAB function
+- **Return value documentation:** Provide clear `returns` descriptions so agents understand what to expect

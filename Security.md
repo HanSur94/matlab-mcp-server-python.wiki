@@ -34,18 +34,22 @@ msg = "unix-based systems";              % "unix" inside a string
 system('rm -rf /')                       % Actual system() call
 ```
 
+#### String and Comment Stripping
+
 The validator processes each line in order:
-1. Removes double-quoted strings `"..."`
-2. Removes single-quoted strings `'...'` (MATLAB char arrays)
+1. Remove double-quoted strings `"..."`
+2. Remove single-quoted strings `'...'` (MATLAB char arrays)
    - A quote preceded by `[a-zA-Z0-9_)]` is treated as a transpose operator, not a string delimiter
-3. Removes MATLAB comments (`%` to end of line)
+3. Remove MATLAB comments (`%` to end of line)
+
+This is a best-effort heuristic that handles common cases without requiring a full MATLAB parser.
 
 ### Customizing the Blocklist
 
 ```yaml
 security:
   blocked_functions_enabled: true  # Set false to disable entirely
-  blocked_functions:       # These are the defaults:
+  blocked_functions:               # These are the defaults:
     - "system"
     - "unix"
     - "dos"
@@ -61,33 +65,34 @@ security:
 
 ## Filename Sanitization
 
-Uploaded filenames are validated to prevent path traversal and injection attacks:
+Upload filenames are validated against a strict allowlist to prevent path traversal and injection attacks:
 
 - **Allowed characters:** `[a-zA-Z0-9._-]` only
-- **Path traversal blocked:** Filenames containing `..` are rejected
-- **Empty filenames rejected:** Filename must not be empty
+- **Path traversal prevention:** Filenames containing `..` are rejected
+- **Empty filenames:** Rejected
+- **Basename only:** Directory separators are not allowed
 
-Examples:
-```
-✓ SAFE:     data.csv, model_v2.mat, results-2024.txt
-✗ BLOCKED:  ../../etc/passwd, file;rm.txt, file with spaces.dat
-```
+Example rejections:
+- `../../etc/passwd` — contains `..`
+- `file name.txt` — contains space
+- `script;rm -rf /` — contains `;`
+- Empty string — must have a name
 
 ## Upload Size Limits
 
-- **Default limit:** 100 MB per file
-- **Configuration:** `max_upload_size_mb` in config.yaml
+- **Default limit:** 100 MB
+- **Configurable:** Set `max_upload_size_mb` in the security config
 
 ```yaml
 security:
   max_upload_size_mb: 100
 ```
 
-Files uploaded via the server are stored in session-specific temp directories, which are isolated per session.
+Files exceeding this limit are rejected before upload completes.
 
 ## Workspace Isolation
 
-When `workspace_isolation: true` (default), the server runs these commands between sessions:
+When `workspace_isolation: true` (default), the server runs these cleanup commands between sessions:
 
 ```matlab
 clear all;
@@ -97,7 +102,7 @@ fclose all;
 restoredefaultpath;
 ```
 
-This ensures one user's variables, functions, and file handles don't leak to another user.
+This ensures one user's variables, functions, and file handles don't leak to another user. Each session starts with a clean workspace.
 
 ## SSE Transport Security
 
@@ -106,14 +111,15 @@ When using SSE transport for multi-user deployments:
 1. **Set `require_proxy_auth: true`** in config — this is a flag that acknowledges you've set up proper authentication
 2. **Put the server behind a reverse proxy** (nginx, Caddy, Traefik) with authentication
 3. **Do NOT expose the SSE port directly** to the internet
+4. **Bind to localhost only** for SSE transport
 
 ```yaml
 security:
-  require_proxy_auth: false  # Set to true after configuring proxy auth
+  require_proxy_auth: true  # Suppresses the security warning
 
 server:
   transport: "sse"
-  host: "127.0.0.1"  # Bind to localhost only
+  host: "127.0.0.1"        # Bind to localhost only
   port: 8765
 ```
 
@@ -121,28 +127,23 @@ The server logs a warning at startup if SSE is enabled without `require_proxy_au
 
 ## Session Cleanup
 
-- Sessions expire after `session_timeout` seconds of inactivity (default 3600 seconds / 1 hour)
-- Temp files are deleted when sessions end (`temp_cleanup_on_disconnect: true`)
-- Completed job metadata is pruned after `job_retention_seconds` (default 86400 seconds / 24 hours)
-
-## Code Checking
-
-Optional pre-execution code analysis is available:
+- **Session timeout:** Sessions expire after `session_timeout` seconds of inactivity (default 3600 seconds / 1 hour)
+- **Temp file cleanup:** Temp files are deleted when sessions end if `temp_cleanup_on_disconnect: true`
+- **Job metadata retention:** Completed job metadata is pruned after `job_retention_seconds` (default 86400 seconds / 24 hours)
 
 ```yaml
-code_checker:
-  enabled: true
-  auto_check_before_execute: false  # Set true to block execution if issues found
-  severity_levels: ["error", "warning"]
+sessions:
+  session_timeout: 3600          # seconds of inactivity
+  job_retention_seconds: 86400   # seconds to keep completed job metadata
+
+execution:
+  temp_cleanup_on_disconnect: true
 ```
 
-When enabled, the code checker performs static analysis before execution. Set `auto_check_before_execute: true` to automatically block code with errors or warnings.
-
-## Security Best Practices
+## Recommendations
 
 | Scenario | Recommendations |
 |----------|----------------|
-| **Personal/local use** | Default config is fine. Use stdio transport, standard blocklist |
-| **Team server** | SSE + reverse proxy with authentication. Review the blocklist for your use case |
-| **Production** | SSE + reverse proxy + TLS + authentication. Set `require_proxy_auth: true`. Review and customize blocklist. Enable code checking (`code_checker.enabled: true`). Configure appropriate session timeouts and upload size limits |
-| **High-security deployments** | Enable workspace isolation and engine affinity for session persistence. Monitor all executed code via logs. Regularly review and update the blocklist |
+| **Personal use** | Default config is fine. stdio transport, basic blocklist |
+| **Team server** | SSE + reverse proxy + auth. Review the default blocklist for your use case. Enable `code_checker` if desired |
+| **Production** | SSE + reverse proxy + TLS + auth. `require_proxy_auth: true`. Review blocklist for your use case. Monitor via `monitoring` dashboard. Set reasonable `max_execution_time` and `max_sessions` limits |
