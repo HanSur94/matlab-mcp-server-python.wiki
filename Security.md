@@ -34,15 +34,13 @@ msg = "unix-based systems";              % "unix" inside a string
 system('rm -rf /')                       % Actual system() call
 ```
 
-#### String and Comment Stripping
+#### String Literal Processing
 
-The validator processes each line in order:
-1. Remove double-quoted strings `"..."`
-2. Remove single-quoted strings `'...'` (MATLAB char arrays)
+The validator removes literals in this order per line:
+1. Double-quoted strings (`"..."`)
+2. Single-quoted strings (`'...'`) — MATLAB character arrays
    - A quote preceded by `[a-zA-Z0-9_)]` is treated as a transpose operator, not a string delimiter
-3. Remove MATLAB comments (`%` to end of line)
-
-This is a best-effort heuristic that handles common cases without requiring a full MATLAB parser.
+3. MATLAB comments (`%` to end of line)
 
 ### Customizing the Blocklist
 
@@ -65,34 +63,30 @@ security:
 
 ## Filename Sanitization
 
-Upload filenames are validated against a strict allowlist to prevent path traversal and injection attacks:
+Uploaded filenames are validated to prevent path traversal and injection attacks:
 
-- **Allowed characters:** `[a-zA-Z0-9._-]` only
-- **Path traversal prevention:** Filenames containing `..` are rejected
-- **Empty filenames:** Rejected
-- **Basename only:** Directory separators are not allowed
+- **Character whitelist:** Only `[a-zA-Z0-9._-]` are allowed
+- **Path traversal protection:** Filenames containing `..` are rejected
+- **Basename only:** Directory separators are not permitted
 
-Example rejections:
-- `../../etc/passwd` — contains `..`
-- `file name.txt` — contains space
-- `script;rm -rf /` — contains `;`
-- Empty string — must have a name
-
-## Upload Size Limits
-
-- **Default limit:** 100 MB
-- **Configurable:** Set `max_upload_size_mb` in the security config
-
-```yaml
-security:
-  max_upload_size_mb: 100
+Examples:
+```
+✓ SAFE:     report.pdf, data_2024.csv, config-v1.2.yaml
+✗ BLOCKED:  ../etc/passwd (path traversal)
+✗ BLOCKED:  file;rm.txt (invalid character)
+✗ BLOCKED:  (empty string)
 ```
 
-Files exceeding this limit are rejected before upload completes.
+## Upload Protection
+
+- **Size limit:** Configurable via `max_upload_size_mb` (default 100 MB)
+- **Filename sanitization:** As described above
+- **Temp directory isolation:** Files are uploaded to session-specific temp directories under `execution.temp_dir`
+- **Automatic cleanup:** Files are deleted when sessions end if `execution.temp_cleanup_on_disconnect: true`
 
 ## Workspace Isolation
 
-When `workspace_isolation: true` (default), the server runs these cleanup commands between sessions:
+When `execution.workspace_isolation: true` (default), the server runs these commands between sessions:
 
 ```matlab
 clear all;
@@ -102,16 +96,15 @@ fclose all;
 restoredefaultpath;
 ```
 
-This ensures one user's variables, functions, and file handles don't leak to another user. Each session starts with a clean workspace.
+This ensures one user's variables, functions, and file handles don't leak to another user. Workspace state is reset after each job execution unless `engine_affinity: true` (which pins a session to an engine for workspace persistence across jobs).
 
-## SSE Transport Security
+## Proxy Authentication
 
-When using SSE transport for multi-user deployments:
+When using SSE transport for multi-user or internet-facing deployments:
 
-1. **Set `require_proxy_auth: true`** in config — this is a flag that acknowledges you've set up proper authentication
+1. **Set `require_proxy_auth: true`** in config — this flag acknowledges you've set up proper authentication
 2. **Put the server behind a reverse proxy** (nginx, Caddy, Traefik) with authentication
 3. **Do NOT expose the SSE port directly** to the internet
-4. **Bind to localhost only** for SSE transport
 
 ```yaml
 security:
@@ -119,7 +112,7 @@ security:
 
 server:
   transport: "sse"
-  host: "127.0.0.1"        # Bind to localhost only
+  host: "127.0.0.1"  # Bind to localhost only
   port: 8765
 ```
 
@@ -127,23 +120,23 @@ The server logs a warning at startup if SSE is enabled without `require_proxy_au
 
 ## Session Cleanup
 
-- **Session timeout:** Sessions expire after `session_timeout` seconds of inactivity (default 3600 seconds / 1 hour)
-- **Temp file cleanup:** Temp files are deleted when sessions end if `temp_cleanup_on_disconnect: true`
-- **Job metadata retention:** Completed job metadata is pruned after `job_retention_seconds` (default 86400 seconds / 24 hours)
+- Sessions expire after `sessions.session_timeout` seconds of inactivity (default 1 hour)
+- Temp files are deleted when sessions end (`execution.temp_cleanup_on_disconnect: true`)
+- Completed job metadata is pruned after `sessions.job_retention_seconds` (default 24 hours)
+- Maximum concurrent sessions limited by `sessions.max_sessions` (default 50)
 
-```yaml
-sessions:
-  session_timeout: 3600          # seconds of inactivity
-  job_retention_seconds: 86400   # seconds to keep completed job metadata
+## Code Checking
 
-execution:
-  temp_cleanup_on_disconnect: true
-```
+Optional static analysis of MATLAB code before execution:
+
+- **Enable via config:** `code_checker.enabled: true`
+- **Auto-check:** Set `code_checker.auto_check_before_execute: true` to block execution if issues found
+- **Severity levels:** Configure which severity levels (`error`, `warning`) to report
 
 ## Recommendations
 
 | Scenario | Recommendations |
 |----------|----------------|
-| **Personal use** | Default config is fine. stdio transport, basic blocklist |
-| **Team server** | SSE + reverse proxy + auth. Review the default blocklist for your use case. Enable `code_checker` if desired |
-| **Production** | SSE + reverse proxy + TLS + auth. `require_proxy_auth: true`. Review blocklist for your use case. Monitor via `monitoring` dashboard. Set reasonable `max_execution_time` and `max_sessions` limits |
+| **Personal use** | Default config is fine. stdio transport, standard blocklist |
+| **Team server** | SSE + reverse proxy + auth. Review the default blocklist for your use case. Enable workspace isolation. |
+| **Production** | SSE + reverse proxy + TLS + auth. `require_proxy_auth: true`. Review and customize blocklist. Enable code checking. Adjust `max_upload_size_mb` based on expected workloads. Set appropriate `max_execution_time`. Monitor via the metrics dashboard. |

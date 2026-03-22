@@ -20,36 +20,36 @@ custom_tools:
 
 ## YAML Schema
 
-Each tool definition in `custom_tools.yaml` must include:
-
 ```yaml
 tools:
-  - name: tool_name                    # MCP tool name (what agents call)
-    matlab_function: pkg.func          # MATLAB function to call
-    description: "What it does"        # Shown to agents
-    parameters:                        # List of parameter definitions
+  - name: tool_name                      # MCP tool name (what agents call)
+    matlab_function: pkg.func            # MATLAB function to call
+    description: "What it does"          # Shown to agents
+    parameters:
       - name: param_name
-        type: string                   # Parameter type (see table below)
-        required: true                 # or false
-        description: "What this parameter does"  # Optional, shown to agents
+        type: string                     # See Parameter Types table below
+        required: true                   # or false
+        description: "Parameter help"    # Optional description for agents
       - name: optional_param
-        type: double
-        default: 1.0                   # Default value if not provided
-    returns: "Description of return value"  # What the function returns
+        type: float
+        default: 1.0                     # Default value if not provided
+        description: "Optional parameter help"
+    returns: "Description of return value"  # Optional
 ```
 
 ## Parameter Types
 
-| YAML Type | Aliases | Python Type | Notes |
-|-----------|---------|-------------|-------|
-| `string` | `str` | `str` | Text input |
-| `float` | `number` | `float` | Floating-point numbers |
-| `double` | — | `float` | Alias for `float` |
-| `int` | `integer` | `int` | Integer numbers |
-| `bool` | `boolean`, `logical` | `bool` | True/false values |
-| `list` | — | `list` | Array/list input |
-| `dict` | — | `dict` | Structured data (key-value) |
-| `any` | — | `Any` | Accept any type |
+| YAML Type | Aliases | Python Type | MATLAB Type |
+|-----------|---------|-------------|-------------|
+| `string` | `str` | `str` | `char` / `string` |
+| `float` | `number` | `float` | `double` |
+| `double` | — | `float` | `double` |
+| `int` | `integer` | `int` | `int32` / `int64` |
+| `bool` | `boolean` | `bool` | `logical` |
+| `logical` | — | `bool` | `logical` |
+| `list` | — | `list` | `cell` |
+| `dict` | — | `dict` | `struct` |
+| `any` | — | `Any` | `any` |
 
 ## Complete Example
 
@@ -126,27 +126,6 @@ The server:
 2. Calls `analyze_signal('data/recording.mat', 44100, 1024)` in MATLAB
 3. Returns the result to the agent
 
-## Loading and Registration at Startup
-
-When the MATLAB MCP server starts:
-
-1. **Config Loading:** The server reads `custom_tools.config_file` from `config.yaml`
-2. **YAML Parsing:** `load_custom_tools()` parses the YAML file and validates each tool definition using `CustomToolDef` pydantic model
-3. **Parameter Validation:** Each parameter is validated:
-   - Type must be a recognized YAML type (string, int, float, bool, list, dict, any)
-   - Required parameters must not have defaults
-   - Default values are type-checked
-4. **Handler Generation:** For each valid tool, `make_custom_tool_handler()` creates an async handler function with:
-   - Proper `inspect.Signature` for FastMCP introspection
-   - Parameter validation using type hints
-   - Error handling and structured error responses
-5. **Tool Registration:** Each handler is registered with FastMCP as a tool, making it discoverable by agents
-
-**Error Handling:**
-- If the YAML file is missing, an empty tool list is returned (no error)
-- If a tool definition is invalid, a warning is logged and that tool is skipped
-- If a MATLAB function throws an error, the server returns a structured error response to the agent
-
 ## Multiple Tools
 
 ```yaml
@@ -208,12 +187,39 @@ tools:
     returns: "Struct with mean, std, median, min, max, histogram data"
 ```
 
+## Loading and Registration
+
+Custom tools are loaded at server startup:
+
+1. The server reads the `config_file` path from `config.yaml`
+2. `load_custom_tools()` parses the YAML and validates each tool definition using pydantic
+3. For each valid `CustomToolDef`, `make_custom_tool_handler()` creates an async handler function with proper type annotations
+4. FastMCP introspects the handler signature to extract parameter names and types
+5. The tool is registered as an MCP tool and becomes available to agents
+
+If the config file does not exist or `tools` is empty, no custom tools are registered. Invalid tool definitions log a warning and are skipped.
+
+## Parameter Descriptions
+
+Each parameter can include an optional `description` field that is displayed to agents when they inspect the tool. This helps agents understand what each parameter does and what format it expects.
+
+```yaml
+parameters:
+  - name: signal_path
+    type: string
+    required: true
+    description: "Path to the signal data file (.mat)"
+```
+
+## Error Handling
+
+If a MATLAB function throws an error during execution, the MCP server returns a structured error response to the agent, including the MATLAB error message. Ensure your functions include appropriate error checking and informative error messages.
+
 ## Tips
 
 - **Function names with packages:** Use `pkg.func` notation to call functions in MATLAB packages (e.g., `+mylib/analyze_signal.m` → `mylib.analyze_signal`)
 - **MEX files:** Custom tools work with `.mex` files too — just reference the function name without the extension
-- **Parameter descriptions:** Include a `description` field for each parameter to help agents understand what each parameter does
-- **Type consistency:** Ensure parameter types match MATLAB function expectations. Use `logical` for MATLAB boolean values
-- **Error handling:** If the MATLAB function throws an error, the MCP server returns a structured error response to the agent
+- **MATLAB types:** Use `double`, `logical`, and other MATLAB type names in the `type` field for clarity; they map to their Python equivalents
+- **Default values:** Provide sensible defaults for optional parameters so agents don't have to specify them
+- **Return values:** Document the structure and format of what your function returns in the `returns` field
 - **Testing:** Test your functions in MATLAB first before exposing them as tools
-- **Return value documentation:** Provide clear `returns` descriptions so agents understand what to expect

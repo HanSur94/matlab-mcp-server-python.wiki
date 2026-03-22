@@ -24,8 +24,8 @@ Execute MATLAB code in the session's engine.
   "output": "ans =\n    15",
   "execution_time": 0.23,
   "variables": {
-    "x": "double (1x1)",
-    "y": "double (1x1)"
+    "x": {"class": "double", "size": "1x1", "value": 5},
+    "y": {"class": "double", "size": "1x1", "value": 3}
   }
 }
 ```
@@ -59,8 +59,8 @@ Lint MATLAB code using `checkcode`/`mlint`.
     },
     {
       "line": 7,
-      "column": 12,
-      "message": "Undefined function or variable",
+      "column": 1,
+      "message": "Undefined function 'foo'",
       "severity": "error"
     }
   ],
@@ -76,26 +76,13 @@ Get variables in the current MATLAB workspace.
 |-----------|------|----------|-------------|
 | (none) | — | — | — |
 
-Returns the output of MATLAB's `whos` command, showing variable names, sizes, and types.
+Returns the output of MATLAB's `whos` command with variable names, sizes, types, and memory usage.
 
 **Example response:**
 ```json
 {
-  "output": "  Name      Size            Bytes  Class     Attributes\n  x         1x1                8  double\n  y         1x100            800  double",
-  "variables": [
-    {
-      "name": "x",
-      "size": "1x1",
-      "bytes": 8,
-      "class": "double"
-    },
-    {
-      "name": "y",
-      "size": "1x100",
-      "bytes": 800,
-      "class": "double"
-    }
-  ]
+  "workspace": "Name          Size            Bytes  Class     Attributes\n  x             1x1                8  double    \n  y             1x1                8  double    \n  data        100x50            40000  double",
+  "status": "success"
 }
 ```
 
@@ -112,28 +99,28 @@ Get status and progress of a running or completed job.
 **Example response (running):**
 ```json
 {
-  "job_id": "abc123-def456",
+  "job_id": "abc123",
   "status": "running",
   "progress": 65.0,
   "message": "Trial 650000/1000000",
   "elapsed_seconds": 120.5,
-  "estimated_remaining_seconds": 64.2
+  "estimated_remaining": 64.2
 }
 ```
 
 **Example response (completed):**
 ```json
 {
-  "job_id": "abc123-def456",
+  "job_id": "abc123",
   "status": "completed",
   "elapsed_seconds": 185.0,
-  "execution_time": 184.7
+  "completion_time": "2024-01-15T10:30:45Z"
 }
 ```
 
 ### `get_job_result`
 
-Get the full result of a completed job.
+Get the full result of a completed job, including output, variables, and execution details.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -142,13 +129,13 @@ Get the full result of a completed job.
 **Example response:**
 ```json
 {
+  "job_id": "abc123",
   "status": "completed",
-  "output": "Result matrix: [1.23, 4.56; 7.89, 10.11]",
+  "output": "Processing complete.\nResult: 42",
   "variables": {
-    "result": "double (2x2)",
-    "timestamp": "datetime (1x1)"
+    "result": {"class": "double", "size": "1x1", "value": 42}
   },
-  "execution_time": 45.2
+  "execution_time": 185.3
 }
 ```
 
@@ -163,7 +150,7 @@ Cancel a pending or running job.
 **Example response:**
 ```json
 {
-  "job_id": "abc123-def456",
+  "job_id": "abc123",
   "status": "cancelled",
   "message": "Job successfully cancelled"
 }
@@ -171,7 +158,7 @@ Cancel a pending or running job.
 
 ### `list_jobs`
 
-List all jobs in the current session.
+List all jobs in the current session with their statuses.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -182,20 +169,22 @@ List all jobs in the current session.
 {
   "jobs": [
     {
-      "job_id": "abc123-def456",
+      "job_id": "abc123",
       "status": "completed",
-      "submitted_at": "2024-01-15T10:30:00Z",
-      "completed_at": "2024-01-15T10:30:45Z",
-      "execution_time": 45.2
+      "submitted": "2024-01-15T10:25:00Z",
+      "completion_time": "2024-01-15T10:30:45Z",
+      "execution_time": 185.3
     },
     {
-      "job_id": "xyz789-uvw012",
+      "job_id": "def456",
       "status": "running",
-      "submitted_at": "2024-01-15T10:31:00Z",
-      "elapsed_seconds": 30.5
+      "submitted": "2024-01-15T10:31:00Z",
+      "elapsed_seconds": 5.2
     }
   ],
-  "total": 2
+  "total": 2,
+  "completed": 1,
+  "running": 1
 }
 ```
 
@@ -203,7 +192,7 @@ List all jobs in the current session.
 
 ### `list_toolboxes`
 
-List available MATLAB toolboxes (filtered by config).
+List available MATLAB toolboxes installed and configured.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -215,60 +204,51 @@ List available MATLAB toolboxes (filtered by config).
   "toolboxes": [
     {
       "name": "MATLAB",
-      "version": "R2023b",
-      "release": "23.2"
+      "version": "R2023b"
     },
     {
       "name": "Signal Processing Toolbox",
       "version": "9.5"
     },
     {
-      "name": "Statistics and Machine Learning Toolbox",
-      "version": "12.4"
+      "name": "Image Processing Toolbox",
+      "version": "11.6"
     }
   ],
-  "total": 3
+  "count": 3
 }
 ```
 
 ### `list_functions`
 
-List functions in a specific toolbox.
+List functions available in a specific MATLAB toolbox.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `toolbox_name` | string | yes | Name of the toolbox |
+| `toolbox_name` | string | yes | Name of the toolbox (e.g., "Signal Processing Toolbox") |
 
 **Example response:**
 ```json
 {
-  "toolbox_name": "Signal Processing Toolbox",
-  "functions": [
-    "fft",
-    "ifft",
-    "filter",
-    "butter",
-    "cheby1",
-    "freqz"
-  ],
-  "output": "Signal Processing Toolbox\n\nFourier transforms...\n  fft - Fast Fourier transform\n  ifft - Inverse fast Fourier transform..."
+  "toolbox": "Signal Processing Toolbox",
+  "output": "Signal Processing Toolbox\n\nTime series objects.\n  timetable - Create a timetable\n  ...\n\nFrequency Analysis.\n  periodogram - Estimate power spectral density using periodogram method\n  pwelch     - Estimate power spectral density using Welch method\n  ..."
 }
 ```
 
 ### `get_help`
 
-Get MATLAB help text for any function.
+Get MATLAB help documentation for any function or topic.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `function_name` | string | yes | Name of the function |
+| `function_name` | string | yes | Name of the function or topic (e.g., "fft", "plot") |
 
 **Example response:**
 ```json
 {
-  "function_name": "fft",
-  "help_text": "FFT Fast Fourier transform.\n  FFT(X) is the discrete Fourier transform of vector X.\n  For matrices, the FFT operation is applied to each column.\n  FFT(X,N) pads or truncates the vector X to length N before...",
-  "source": "Signal Processing Toolbox"
+  "function": "fft",
+  "documentation": "FFT Discrete Fourier transform.\n   FFT(X) is the discrete Fourier transform of vector X.\n   For matrices, the FFT operation is applied to each column.\n   ...",
+  "status": "success"
 }
 ```
 
@@ -288,8 +268,8 @@ Upload a data file to the session's temporary directory.
 {
   "filename": "data.csv",
   "path": "/tmp/session_abc123/data.csv",
-  "size_bytes": 2048,
-  "message": "File uploaded successfully"
+  "size_bytes": 1024,
+  "status": "uploaded"
 }
 ```
 
@@ -305,13 +285,14 @@ Delete a file from the session's temporary directory.
 ```json
 {
   "filename": "data.csv",
-  "message": "File deleted successfully"
+  "status": "deleted",
+  "message": "File successfully removed"
 }
 ```
 
 ### `list_files`
 
-List files in the session's temporary directory.
+List all files in the session's temporary directory.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -322,20 +303,20 @@ List files in the session's temporary directory.
 {
   "files": [
     {
-      "name": "data.csv",
-      "size_bytes": 2048,
+      "filename": "data.csv",
       "path": "/tmp/session_abc123/data.csv",
-      "modified_at": "2024-01-15T10:30:00Z"
+      "size_bytes": 1024,
+      "modified": "2024-01-15T10:25:00Z"
     },
     {
-      "name": "results.mat",
-      "size_bytes": 5120,
-      "path": "/tmp/session_abc123/results.mat",
-      "modified_at": "2024-01-15T10:31:00Z"
+      "filename": "script.m",
+      "path": "/tmp/session_abc123/script.m",
+      "size_bytes": 512,
+      "modified": "2024-01-15T10:20:00Z"
     }
   ],
   "total_files": 2,
-  "total_size_bytes": 7168
+  "total_size_bytes": 1536
 }
 ```
 
@@ -350,37 +331,38 @@ Read a MATLAB .m script file from the session's temporary directory.
 **Example response:**
 ```json
 {
-  "filename": "myscript.m",
-  "content": "% My MATLAB script\nx = 1:100;\ny = sin(x);\nplot(x, y);\ntitle('Sine Wave');"
+  "filename": "script.m",
+  "content": "function result = myfunction(x)\n  % Calculate something\n  result = x * 2;\nend",
+  "status": "success"
 }
 ```
 
 ### `read_data`
 
-Read a data file (.mat, .csv, .json, .txt, .xlsx) from the session temporary directory.
+Read a data file from the session's temporary directory.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `filename` | string | yes | Name of the file to read |
-| `format` | string | no | `summary` (default) or `raw`. For .mat files: summary shows variable metadata; raw returns base64. Text files return inline. |
+| `filename` | string | yes | Name of the file to read (.mat, .csv, .json, .txt, .xlsx) |
+| `format` | string | no | Format mode: "summary" (default) or "raw" |
 
-**Example response (summary format for .mat):**
+**Example response (summary mode for .mat):**
 ```json
 {
-  "filename": "results.mat",
+  "filename": "data.mat",
   "format": "summary",
   "variables": [
     {
       "name": "x",
-      "size": "1x1000",
-      "bytes": 8000,
-      "type": "double"
+      "class": "double",
+      "size": "1000x1",
+      "bytes": 8000
     },
     {
       "name": "y",
-      "size": "1x1000",
-      "bytes": 8000,
-      "type": "double"
+      "class": "double",
+      "size": "1000x1",
+      "bytes": 8000
     }
   ]
 }
@@ -389,27 +371,28 @@ Read a data file (.mat, .csv, .json, .txt, .xlsx) from the session temporary dir
 **Example response (text file):**
 ```json
 {
-  "filename": "data.csv",
-  "content": "x,y,z\n1,2,3\n4,5,6\n7,8,9"
+  "filename": "data.txt",
+  "content": "Line 1\nLine 2\nLine 3",
+  "status": "success"
 }
 ```
 
 ### `read_image`
 
-Read an image file (.png, .jpg, .gif) from the session temporary directory.
+Read an image file from the session's temporary directory.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `filename` | string | yes | Name of the image file to read |
+| `filename` | string | yes | Name of the image file (.png, .jpg, .gif) |
 
-**Returns:** An inline content block containing the image data that renders in agent UIs.
+Returns an inline content block with the image data that renders in compatible clients.
 
 **Example response:**
 ```json
 {
-  "type": "image",
-  "data": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
-  "filename": "plot.png"
+  "filename": "plot.png",
+  "content_type": "image/png",
+  "status": "success"
 }
 ```
 
@@ -429,8 +412,8 @@ Get the current status of the MATLAB engine pool.
   "total_engines": 4,
   "available_engines": 3,
   "busy_engines": 1,
-  "max_engines": 8,
-  "queue_length": 0
+  "max_engines": 4,
+  "utilization_percent": 25.0
 }
 ```
 
@@ -438,7 +421,7 @@ Get the current status of the MATLAB engine pool.
 
 ### `get_server_metrics`
 
-Get comprehensive server metrics including pool, jobs, sessions, and system stats.
+Get comprehensive server metrics including pool, jobs, sessions, and system statistics.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
@@ -447,23 +430,23 @@ Get comprehensive server metrics including pool, jobs, sessions, and system stat
 **Example response:**
 ```json
 {
-  "timestamp": "2024-01-15T10:30:00Z",
+  "timestamp": "2024-01-15T10:35:00Z",
   "pool": {
     "total_engines": 4,
-    "available_engines": 3,
-    "busy_engines": 1,
-    "max_engines": 8
+    "available_engines": 2,
+    "busy_engines": 2,
+    "utilization_percent": 50.0
   },
   "jobs": {
-    "total": 42,
-    "completed": 38,
+    "total": 12,
     "running": 2,
-    "cancelled": 2,
-    "failed": 0
+    "completed": 9,
+    "failed": 1,
+    "cancelled": 0
   },
   "sessions": {
-    "active": 5,
-    "total_created": 12
+    "active_sessions": 3,
+    "total_created": 15
   },
   "system": {
     "cpu_percent": 45.2,
@@ -485,8 +468,8 @@ Get server health status with issue detection.
 ```json
 {
   "status": "healthy",
-  "message": "All systems operational",
-  "issues": []
+  "issues": [],
+  "last_check": "2024-01-15T10:35:00Z"
 }
 ```
 
@@ -494,34 +477,11 @@ Get server health status with issue detection.
 ```json
 {
   "status": "degraded",
-  "message": "Some issues detected",
   "issues": [
-    {
-      "component": "pool",
-      "severity": "warning",
-      "message": "Engine queue length is 5"
-    }
-  ]
-}
-```
-
-**Example response (unhealthy):**
-```json
-{
-  "status": "unhealthy",
-  "message": "Critical issues detected",
-  "issues": [
-    {
-      "component": "engines",
-      "severity": "critical",
-      "message": "No engines available"
-    },
-    {
-      "component": "memory",
-      "severity": "critical",
-      "message": "Memory usage at 95%"
-    }
-  ]
+    "Pool utilization above 80%",
+    "2 jobs failed in last hour"
+  ],
+  "last_check": "2024-01-15T10:35:00Z"
 }
 ```
 
@@ -531,37 +491,39 @@ Get recent server errors and notable events for diagnosing issues.
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `limit` | integer | no | Maximum number of log entries to return (default: 20) |
+| `limit` | integer | no | Maximum number of errors to return (default: 20) |
 
 **Example response:**
 ```json
 {
   "errors": [
     {
-      "timestamp": "2024-01-15T10:25:30Z",
+      "timestamp": "2024-01-15T10:32:15Z",
       "level": "error",
-      "component": "execution",
-      "message": "Job abc123 failed: Undefined function 'foo'"
+      "message": "Job abc123 failed: Out of memory",
+      "source": "job_executor"
     },
     {
-      "timestamp": "2024-01-15T10:20:15Z",
+      "timestamp": "2024-01-15T10:30:00Z",
       "level": "warning",
-      "component": "pool",
-      "message": "Engine exhausted, 3 jobs queued"
-    },
-    {
-      "timestamp": "2024-01-15T10:15:00Z",
-      "level": "info",
-      "component": "session",
-      "message": "Session xyz789 created"
+      "message": "Pool utilization at 95%",
+      "source": "pool_manager"
     }
   ],
-  "total": 3
+  "total_returned": 2,
+  "limit": 20
 }
 ```
 
 ## Custom Tools
 
-Custom tools can be configured via `custom_tools.yaml` and are dynamically registered at runtime. Each custom tool is exposed as an MCP tool with its own parameters and return type. Custom tools follow the same patterns as built-in tools and can be invoked using `execute_code` or through direct tool calls if they are registered as separate tools.
+Custom tools can be defined and configured via the `custom_tools.yaml` file in your server configuration. These tools are dynamically registered at runtime and become available through the MCP protocol alongside the 20 built-in tools.
 
-Refer to your `custom_tools.yaml` configuration file for the list and documentation of available custom tools in your deployment.
+To add custom tools:
+
+1. Create or edit `custom_tools.yaml` in your configuration directory
+2. Define your custom tools with their parameters and implementations
+3. Restart the server to load the new tools
+4. Custom tools will appear in the same discovery and execution interfaces as built-in tools
+
+Custom tools can wrap MATLAB functions, integrate with external services, or implement custom logic specific to your workflow.

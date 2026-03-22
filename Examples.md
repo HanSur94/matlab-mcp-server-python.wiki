@@ -42,9 +42,9 @@ disp('Solution to Ax = b:');
 disp(x);
 ```
 
-### Basic Statistics
+### Statistics and Data Analysis
 
-> "Calculate mean, standard deviation, median, min, and max of random data"
+> "Calculate basic statistics on 10,000 random data points"
 
 ```matlab
 data = randn(1, 10000);
@@ -55,20 +55,9 @@ fprintf('Min:    %.4f\n', min(data));
 fprintf('Max:    %.4f\n', max(data));
 ```
 
-### String Operations
-
-> "Manipulate a string and show various operations"
-
-```matlab
-name = 'MATLAB MCP Server';
-fprintf('Upper: %s\n', upper(name));
-fprintf('Length: %d\n', length(name));
-fprintf('Reversed: %s\n', fliplr(name));
-```
-
 ### Working with Tables
 
-> "Create a table from arrays and compute summary statistics"
+> "Create and display a table of names, ages, and scores"
 
 ```matlab
 names = {'Alice'; 'Bob'; 'Charlie'; 'Diana'};
@@ -100,7 +89,7 @@ grid on;
 
 ### Multiple Lines
 
-> "Plot multiple trigonometric functions on the same graph"
+> "Plot sin(x), cos(x), and their product on the same graph"
 
 ```matlab
 x = linspace(0, 2*pi, 200);
@@ -116,7 +105,7 @@ grid on;
 
 ### Scatter Plot
 
-> "Create a scatter plot with 500 correlated random points"
+> "Create a scatter plot of 500 correlated random points"
 
 ```matlab
 n = 500;
@@ -131,7 +120,7 @@ grid on;
 
 ### Bar Chart
 
-> "Show quarterly revenue as a bar chart"
+> "Display quarterly revenue as a bar chart"
 
 ```matlab
 categories = {'Q1', 'Q2', 'Q3', 'Q4'};
@@ -146,7 +135,7 @@ grid on;
 
 ### Histogram
 
-> "Plot a histogram of normally distributed data"
+> "Plot a histogram of 10,000 normally distributed samples"
 
 ```matlab
 data = randn(10000, 1);
@@ -192,7 +181,7 @@ sgtitle('Signal Frequencies');
 
 ### Heatmap
 
-> "Display a heatmap of random data"
+> "Display a random heatmap with a colorbar"
 
 ```matlab
 data = rand(20, 20);
@@ -205,9 +194,9 @@ xlabel('Column'); ylabel('Row');
 
 ## Signal Processing
 
-### Basic FFT Analysis
+### FFT and Frequency Analysis
 
-> "Generate a signal with two frequency components, compute FFT, and visualize"
+> "Generate a noisy signal with two frequency components and analyze its spectrum"
 
 ```matlab
 fs = 8000;                    % Sample rate
@@ -236,9 +225,9 @@ title('Frequency Spectrum');
 xlim([0 2000]);
 ```
 
-### Digital Filtering
+### Low-Pass Butterworth Filter
 
-> "Apply a Butterworth low-pass filter to noisy data (requires Signal Processing Toolbox)"
+> "Design a low-pass filter and apply it to a noisy signal" *(requires Signal Processing Toolbox)*
 
 ```matlab
 fs = 8000;
@@ -261,7 +250,7 @@ xlabel('Time (ms)');
 
 ### Spectrogram
 
-> "Analyze a chirp signal that sweeps from 100 Hz to 2000 Hz (requires Signal Processing Toolbox)"
+> "Create a spectrogram of a chirp signal that sweeps from 100 Hz to 2000 Hz" *(requires Signal Processing Toolbox)*
 
 ```matlab
 fs = 8000;
@@ -278,11 +267,11 @@ colorbar;
 
 ## Long-Running Jobs (Async)
 
-Jobs that exceed `sync_timeout` (default 30 seconds) are automatically promoted to async. Use `mcp_progress()` to report progress from within the job.
+Jobs that exceed `sync_timeout` (default 30 seconds) are automatically promoted to async. Use `mcp_progress()` to report progress from within your code.
 
 ### Monte Carlo Simulation
 
-> "Run a Monte Carlo simulation with 1 million trials to estimate π"
+> "Run a Monte Carlo simulation to estimate Pi with 1 million trials"
 
 ```matlab
 n = 1e6;
@@ -310,7 +299,7 @@ The agent gets a job ID immediately and can poll progress:
 
 ### Large Matrix Computation
 
-> "Create a large random matrix, compute its SVD, and show singular values"
+> "Compute the SVD of a 5000×5000 random matrix"
 
 ```matlab
 n = 5000;
@@ -353,7 +342,7 @@ end
 fprintf('Residual norm: %.2e\n', norm(A*x - b));
 ```
 
-## File Reading
+## File Operations
 
 The server provides tools to read files back from the session temp directory — useful for retrieving generated scripts, data, and plots.
 
