@@ -1,575 +1,506 @@
 # Examples
 
-This page contains practical, real-world usage examples for the matlab-mcp-server. Each example progresses from simple to advanced scenarios, with complete runnable code blocks.
+Ready-to-run examples are organized by complexity and use case. These examples demonstrate how to ask your AI agent to execute MATLAB code through the MCP server.
 
-## Architecture Overview
-
-Understanding how code flows through the system helps you use it effectively:
+## Data Flow Overview
 
 ```mermaid
 graph LR
-    A["AI Agent<br/>(Claude, etc)"] -->|MCP Protocol| B["FastMCP Server"]
-    B -->|Routes Tool Call| C["Job Executor"]
-    C -->|Acquire Engine| D["Engine Pool<br/>(elastic scaling)"]
-    D -->|Execute Code| E["MATLAB Engine"]
-    E -->|Results| D
-    D -->|Release| C
-    C -->|Format Output| F["Result Formatter"]
-    F -->|Plotly Conversion| G["Interactive Plots"]
-    F -->|Text/Files| H["Inline Response"]
-    G -->|MCP Response| A
-    H -->|MCP Response| A
+    A["AI Agent<br/>(Claude, etc.)"] -->|"execute_code(code)"| B["MCP Server"]
+    B -->|"Acquire Engine"| C["Engine Pool"]
+    C -->|"Run MATLAB Code"| D["MATLAB Engine"]
+    D -->|"Capture Output<br/>Variables<br/>Figures"| E["Result Formatter"]
+    E -->|"Convert Plots<br/>to Plotly"| F["Response"]
+    F -->|"JSON + Metadata"| A
 ```
-
-Key observations:
-- **Session isolation:** Each connection gets its own MATLAB workspace
-- **Automatic promotion:** Fast code (< 30s) returns inline; slow code becomes async jobs
-- **Interactive plots:** MATLAB figures are auto-converted to Plotly JSON
-- **File management:** Upload, execute, retrieve results within session temp directory
 
 ---
 
-## Basic Usage Examples
+## Basic Calculations
 
-### Example 1: Simple Calculation
+### Simple Arithmetic
 
-**What it demonstrates:** Basic arithmetic, MATLAB output capture
-
-**Prerequisites:** None — this runs in any MATLAB environment
+**What it demonstrates:** Basic MATLAB computation and formatted output.
 
 ```matlab
-% Calculate the sum of squares from 1 to 100
-n = 100;
-result = sum(1:n).^2;
-fprintf('Sum of 1²+2²+...+%d² = %d\n', n, result);
+% Simple calculations
+x = 42;
+y = 3.14159;
+result = x * y;
+fprintf('Answer: %.2f\n', result);
 ```
 
-**Agent prompt:** "Calculate the sum of squares from 1 to 100"
+**Prerequisites:** None — runs in base MATLAB.
 
 **Expected output:**
 ```
-Sum of 1²+2²+...+100² = 338350
+Answer: 131.87
 ```
 
 ---
 
-### Example 2: Matrix Eigenvalues
+### Matrix Operations
 
-**What it demonstrates:** Linear algebra, eigenvalue decomposition
-
-**Prerequisites:** Core MATLAB (no toolboxes required)
+**What it demonstrates:** Array manipulation and linear algebra.
 
 ```matlab
-% Find eigenvalues and eigenvectors of a magic square
-A = magic(4);
-[V, D] = eig(A);
+% Create and manipulate matrices
+A = [1 2 3; 4 5 6; 7 8 9];
+B = A' * A;  % Transpose and multiply
+trace_val = trace(B);
+det_val = det(A);
 
-disp('Magic 4x4 Matrix:');
-disp(A);
-disp('Eigenvalues:');
-disp(diag(D));
+fprintf('Trace(A^T * A): %.1f\n', trace_val);
+fprintf('Det(A): %.1f\n', det_val);
 ```
 
-**Agent prompt:** "Create a 4x4 magic square and compute its eigenvalues"
-
-**Expected output:**
-```
-Magic 4x4 Matrix:
-    16     2     3    13
-     5    11    10     8
-     9     7     6    12
-     4    14    15     1
-
-Eigenvalues:
-   34.0000
-    8.9443
-    0.0000
-   -8.9443
-```
+**Prerequisites:** None.
 
 ---
 
-### Example 3: Solve a Linear System
+### Solving Linear Systems
 
-**What it demonstrates:** Linear system solving, formatted output
-
-**Prerequisites:** None
+**What it demonstrates:** Using the backslash operator for equation solving.
 
 ```matlab
-% Solve Ax = b where A is 3x3 and b is [1; 2; 3]
-A = [3 1 -1; 2 -2 1; 1 1 2];
-b = [1; 2; 3];
+% Solve Ax = b
+A = [3 2 -1; 2 -2 4; -1 0.5 -1];
+b = [1; -2; 0];
 x = A \ b;
 
-fprintf('Solution vector x:\n');
+disp('Solution:');
 disp(x);
-
-% Verify: compute residual
-residual = norm(A*x - b);
-fprintf('Residual (should be ~0): %.2e\n', residual);
 ```
 
-**Agent prompt:** "Solve the linear system Ax=b where A is [[3 1 -1]; [2 -2 1]; [1 1 2]] and b is [1; 2; 3]"
-
-**Expected output:**
-```
-Solution vector x:
-    0.6667
-    0.3333
-    0.6667
-
-Residual (should be ~0): 1.11e-16
-```
+**Prerequisites:** None.
 
 ---
 
-### Example 4: String & Cell Operations
+## Statistics & Data Analysis
 
-**What it demonstrates:** Text manipulation, cell arrays
+### Descriptive Statistics
 
-**Prerequisites:** None
+**What it demonstrates:** Computing mean, median, standard deviation, and quantiles.
 
 ```matlab
-% Work with strings and cells
-names = {'Alice', 'Bob', 'Charlie'};
-scores = [95, 87, 92];
+% Generate random data and compute statistics
+data = randn(1000, 1);  % 1000 normal samples
 
-for i = 1:length(names)
-    fprintf('%s scored %d%%\n', names{i}, scores(i));
-end
+stats.mean = mean(data);
+stats.median = median(data);
+stats.std = std(data);
+stats.q25 = quantile(data, 0.25);
+stats.q75 = quantile(data, 0.75);
 
-% String operations
-msg = "MATLAB is powerful";
-fprintf('Uppercase: %s\n', upper(msg));
-fprintf('Reversed: %s\n', msg(end:-1:1));
+fprintf('Mean: %.4f\n', stats.mean);
+fprintf('Std Dev: %.4f\n', stats.std);
+fprintf('IQR (Q25-Q75): [%.4f, %.4f]\n', stats.q25, stats.q75);
 ```
 
-**Agent prompt:** "Show me how to work with names and scores in MATLAB"
-
-**Expected output:**
-```
-Alice scored 95%
-Bob scored 87%
-Charlie scored 92%
-Uppercase: MATLAB IS POWERFUL
-Reversed: lufecop si LBATAM
-```
+**Prerequisites:** None.
 
 ---
 
-### Example 5: Table Operations
+### Curve Fitting
 
-**What it demonstrates:** Tabular data, table arrays
-
-**Prerequisites:** None
+**What it demonstrates:** Fitting a polynomial to noisy data.
 
 ```matlab
-% Create and manipulate a table
-T = table({'Alice'; 'Bob'; 'Charlie'}, [25; 30; 28], ...
-    'VariableNames', {'Name', 'Age'});
+% Generate noisy sinusoidal data
+x = linspace(0, 2*pi, 100)';
+y = sin(x) + 0.2*randn(100, 1);
 
-disp(T);
-fprintf('\nAverage age: %.1f\n', mean(T.Age));
-fprintf('Oldest person: %s (age %d)\n', ...
-    T.Name{T.Age == max(T.Age)}, max(T.Age));
+% Fit a 4th-degree polynomial
+p = polyfit(x, y, 4);
+y_fit = polyval(p, x);
+
+% Calculate R-squared
+ss_res = sum((y - y_fit).^2);
+ss_tot = sum((y - mean(y)).^2);
+r_squared = 1 - (ss_res / ss_tot);
+
+fprintf('R² = %.4f\n', r_squared);
 ```
 
-**Agent prompt:** "Create a table with names and ages, then find the oldest person"
-
-**Expected output:**
-```
-    Name      Age
-    ____      ___
-
-    Alice     25 
-    Bob       30 
-    Charlie   28 
-
-Average age: 27.7
-Oldest person: Bob (age 30)
-```
+**Prerequisites:** None.
 
 ---
 
-## Plotting Examples
+## Plotting
 
-### Example 6: Line Plot with Styling
+All figures are automatically converted to **interactive Plotly JSON** plus a **static PNG thumbnail**.
 
-**What it demonstrates:** 2D line plots, axis labels, legend, interactive Plotly conversion
+### Line Plot with Styling
 
-**Prerequisites:** None
+**What it demonstrates:** Creating a styled line plot with labels, grid, and legend.
 
 ```matlab
-% Plot three sine waves with different frequencies
-x = linspace(0, 2*pi, 300);
-f1 = sin(x);
-f2 = sin(2*x);
-f3 = sin(0.5*x);
+% Create a sine wave plot
+x = linspace(0, 2*pi, 200);
+y1 = sin(x);
+y2 = cos(x);
 
-plot(x, f1, 'b-', 'LineWidth', 2, 'DisplayName', 'sin(x)');
+plot(x, y1, 'b-', 'LineWidth', 2, 'DisplayName', 'sin(x)');
 hold on;
-plot(x, f2, 'r--', 'LineWidth', 2, 'DisplayName', 'sin(2x)');
-plot(x, f3, 'g:', 'LineWidth', 2.5, 'DisplayName', 'sin(0.5x)');
+plot(x, y2, 'r--', 'LineWidth', 2, 'DisplayName', 'cos(x)');
 hold off;
 
-xlabel('Angle (radians)');
-ylabel('Amplitude');
-title('Sine Waves at Different Frequencies');
-legend('Location', 'northeast');
+xlabel('x');
+ylabel('y');
+title('Sine and Cosine');
+legend('show');
 grid on;
+xlim([0 2*pi]);
 ```
 
-**Agent prompt:** "Plot three sine waves: sin(x), sin(2x), and sin(0.5x) from 0 to 2π with different colors and line styles"
+**Prerequisites:** None.
 
-**Expected output:** Interactive Plotly chart with:
-- Three colored lines (blue solid, red dashed, green dotted)
-- Interactive legend (click to toggle traces)
-- Hover tooltips showing (x, y) coordinates
-- Zoom and pan controls
+**Output:** Interactive Plotly trace with line styles, markers, and hover data.
 
 ---
 
-### Example 7: 3D Surface Plot
+### 3D Surface Plot
 
-**What it demonstrates:** 3D visualization, color mapping, Plotly conversion
-
-**Prerequisites:** None
+**What it demonstrates:** Rendering a 3D surface with color mapping and rotation support.
 
 ```matlab
-% Create and plot a 3D surface
-[X, Y] = meshgrid(-5:0.2:5, -5:0.2:5);
-Z = sin(sqrt(X.^2 + Y.^2)) ./ (sqrt(X.^2 + Y.^2) + 0.1);
+% Create a 3D surface
+[X, Y] = meshgrid(-3:0.1:3);
+Z = peaks(X, Y);
 
 surf(X, Y, Z, 'EdgeColor', 'none');
-colormap('cool');
 colorbar;
-xlabel('X');
-ylabel('Y');
-zlabel('Z');
-title('3D Surface: sin(r)/r');
+shading interp;
+title('Peaks Function');
+xlabel('X'); ylabel('Y'); zlabel('Z');
 ```
 
-**Agent prompt:** "Create a 3D surface plot of sin(r)/r where r = sqrt(x² + y²)"
+**Prerequisites:** None.
 
-**Expected output:** Interactive 3D Plotly surface with:
-- Color-mapped surface (cool colormap)
-- Colorbar legend
-- Rotatable 3D view
-- Hover values at each point
+**Output:** WebGL-accelerated 3D plot with interactive rotation and zoom.
 
 ---
 
-### Example 8: Subplots (2×2 Grid)
+### Subplots
 
-**What it demonstrates:** Multiple subplot layout, different plot types
-
-**Prerequisites:** None
+**What it demonstrates:** Arranging multiple plots in a grid layout.
 
 ```matlab
-x = linspace(0, 10, 100);
+% Create a 2x2 grid of different plots
+t = linspace(0, 2*pi, 200);
 
-% Subplot 1: Line plot
 subplot(2, 2, 1);
-plot(x, sin(x), 'b-', 'LineWidth', 2);
-title('Sine Wave');
-xlabel('x'); ylabel('sin(x)');
-grid on;
+plot(t, sin(t));
+title('sin(t)');
 
-% Subplot 2: Bar chart
 subplot(2, 2, 2);
-categories = {'A', 'B', 'C', 'D'};
-values = [10, 24, 36, 18];
-bar(categories, values, 'FaceColor', [0.2 0.6 0.8]);
-title('Bar Chart');
-ylabel('Values');
+plot(t, cos(t));
+title('cos(t)');
 
-% Subplot 3: Scatter plot
 subplot(2, 2, 3);
-scatter(randn(100,1), randn(100,1), 50, 'r', 'filled');
-title('Scatter Plot');
-xlabel('X'); ylabel('Y');
-grid on;
+plot(t, sin(2*t));
+title('sin(2t)');
 
-% Subplot 4: Histogram
 subplot(2, 2, 4);
-data = randn(1000, 1);
-histogram(data, 30, 'EdgeColor', 'k');
-title('Histogram');
-xlabel('Value'); ylabel('Frequency');
+plot(t, exp(-t/4).*sin(t));
+title('Damped oscillation');
 ```
 
-**Agent prompt:** "Create a 2×2 subplot grid with a line plot, bar chart, scatter plot, and histogram"
+**Prerequisites:** None.
 
-**Expected output:** Four-panel Plotly figure with proper axis domains and shared container
+**Output:** Layout with 4 domains, each containing a trace and axes.
 
 ---
 
-### Example 9: Histogram with Statistics
+### Heatmap
 
-**What it demonstrates:** Statistical visualization, customized appearance
-
-**Prerequisites:** Statistics & Machine Learning Toolbox (optional for mean/std)
+**What it demonstrates:** Visualizing 2D matrix data with color intensity.
 
 ```matlab
-% Generate random data and plot histogram
-rng(42);  % Reproducible results
-data = normrnd(100, 15, 1000, 1);
+% Create correlation matrix heatmap
+data = randn(10, 10);
+correlation = corr(data);
 
-histogram(data, 50, 'Normalization', 'pdf', ...
-    'EdgeColor', 'black', 'FaceColor', [0.7 0.7 0.9]);
+imagesc(correlation);
+colorbar;
+caxis([-1 1]);
+title('Correlation Matrix');
+xticks(1:10);
+yticks(1:10);
+```
+
+**Prerequisites:** None.
+
+**Output:** Heatmap trace with categorical axes.
+
+---
+
+### Histogram
+
+**What it demonstrates:** Binning and visualizing distributions.
+
+```matlab
+% Plot histogram of random data
+data = randn(10000, 1);
+histogram(data, 50, 'Normalization', 'probability');
 hold on;
-
-% Overlay normal distribution
-mu = mean(data);
-sigma = std(data);
-x = linspace(mu - 4*sigma, mu + 4*sigma, 200);
-y = normpdf(x, mu, sigma);
-plot(x, y, 'r-', 'LineWidth', 2.5);
+x = linspace(-4, 4, 100);
+plot(x, normpdf(x), 'r-', 'LineWidth', 2);
 hold off;
 
+title('Normal Distribution');
 xlabel('Value');
-ylabel('Probability Density');
-title(sprintf('Histogram with Normal Distribution (μ=%.1f, σ=%.1f)', mu, sigma));
-legend('Data', 'Normal Fit');
-grid on;
+ylabel('Probability');
 ```
 
-**Agent prompt:** "Create a histogram of 1000 random values from a normal distribution with mean 100 and std 15, overlaid with the theoretical normal curve"
+**Prerequisites:** None.
 
-**Expected output:** Histogram with overlaid normal distribution curve, statistics in title
+**Output:** Bar chart with overlay trace.
 
 ---
 
-## Signal Processing Examples
+## Signal Processing
 
-### Example 10: FFT Frequency Analysis
+Requires the **Signal Processing Toolbox** (`ver` must list it).
 
-**What it demonstrates:** Signal processing, FFT, frequency domain, multi-panel plotting
+### FFT & Frequency Analysis
 
-**Prerequisites:** Signal Processing Toolbox (optional; core functions work without it)
+**What it demonstrates:** Computing the Fast Fourier Transform and identifying dominant frequencies.
 
 ```matlab
-% Generate a signal with multiple frequency components
-fs = 1000;  % Sampling rate (Hz)
-t = 0:1/fs:1;  % 1 second of data
-f1 = 50;    % 50 Hz component
-f2 = 120;   % 120 Hz component
-signal = sin(2*pi*f1*t) + 0.5*sin(2*pi*f2*t) + 0.1*randn(size(t));
+% Generate a multi-frequency signal
+fs = 1000;  % Sampling frequency
+t = (0:1/fs:2)';
+signal = sin(2*pi*50*t) + 0.5*sin(2*pi*120*t) + 0.3*randn(size(t));
 
 % Compute FFT
 N = length(signal);
 Y = fft(signal);
-freqs = (0:N-1) * fs / N;
+f = (0:N-1) * fs / N;
 
-% Plot time and frequency domains
+% Plot magnitude spectrum (first half only)
 subplot(2, 1, 1);
-plot(t, signal, 'b-', 'LineWidth', 1);
-xlabel('Time (s)');
+plot(t*1000, signal);
+title('Time Domain');
+xlabel('Time (ms)');
 ylabel('Amplitude');
-title('Time Domain Signal');
-grid on;
 
 subplot(2, 1, 2);
-plot(freqs(1:N/2), abs(Y(1:N/2))/N, 'r-', 'LineWidth', 2);
+plot(f(1:N/2), abs(Y(1:N/2))*2/N);
+title('Frequency Domain (FFT)');
 xlabel('Frequency (Hz)');
 ylabel('Magnitude');
-title('Frequency Domain (FFT)');
-xlim([0 300]);
-grid on;
+xlim([0 250]);
 ```
 
-**Agent prompt:** "Create a signal with 50 Hz and 120 Hz components, then show both time and frequency domain plots"
+**Prerequisites:**
+- Signal Processing Toolbox (for optimal results)
 
-**Expected output:** Two-panel figure showing:
-- Time domain: oscillating waveform
-- Frequency domain: two peaks at 50 Hz and 120 Hz
+**Expected output:**
+- Time-domain plot showing the 50 Hz and 120 Hz components
+- Frequency plot with peaks at 50 Hz and 120 Hz
 
 ---
 
-### Example 11: Low-Pass Filtering
+### Digital Filter Design & Application
 
-**What it demonstrates:** Signal filtering, frequency response, before/after comparison
-
-**Prerequisites:** Signal Processing Toolbox
+**What it demonstrates:** Designing and applying a Butterworth low-pass filter.
 
 ```matlab
-% Design a low-pass Butterworth filter
+% Design a Butterworth filter
 fs = 1000;
-cutoff_freq = 100;  % Hz
-[b, a] = butter(4, cutoff_freq/(fs/2));
+fc = 100;  % Cutoff frequency
+order = 4;
+
+% Normalized cutoff frequency (0 < Wn < 1)
+Wn = fc / (fs/2);
+
+% Design IIR filter
+[b, a] = butter(order, Wn);
 
 % Generate noisy signal
-t = 0:1/fs:2;
-clean_signal = sin(2*pi*50*t);
-noise = 0.5*randn(size(t));
-noisy_signal = clean_signal + noise;
+t = (0:1/fs:2)';
+clean = sin(2*pi*10*t);
+noise = 0.3*randn(size(t));
+signal = clean + noise;
 
 % Apply filter
-filtered_signal = filtfilt(b, a, noisy_signal);
+filtered = filtfilt(b, a, signal);
 
 % Plot results
-subplot(3, 1, 1);
-plot(t(1:500), noisy_signal(1:500), 'b-', 'LineWidth', 1);
-title('Noisy Signal (50 Hz + noise)');
-ylabel('Amplitude');
-grid on;
+plot(t*1000, signal, 'r-', 'Alpha', 0.5, 'DisplayName', 'Noisy');
+hold on;
+plot(t*1000, filtered, 'b-', 'LineWidth', 2, 'DisplayName', 'Filtered');
+hold off;
 
-subplot(3, 1, 2);
-plot(t(1:500), filtered_signal(1:500), 'g-', 'LineWidth', 2);
-title('Filtered Signal (Low-Pass, 100 Hz cutoff)');
+legend('show');
+xlabel('Time (ms)');
 ylabel('Amplitude');
-grid on;
-
-subplot(3, 1, 3);
-plot(t(1:500), clean_signal(1:500), 'r--', 'LineWidth', 2);
-title('Original Clean Signal (reference)');
-ylabel('Amplitude');
-xlabel('Time (s)');
-grid on;
+title('Low-Pass Filter (100 Hz cutoff)');
 ```
 
-**Agent prompt:** "Design a 4th-order Butterworth low-pass filter with 100 Hz cutoff, apply it to a noisy 50 Hz signal, and show before/after/original"
+**Prerequisites:**
+- Signal Processing Toolbox
 
-**Expected output:** Three-panel figure with noisy, filtered, and clean signals
+**Expected output:**
+- Overlaid plot showing noise reduction
+- Interactive legend toggling
 
 ---
 
-## Advanced Examples: Async Jobs
+### Spectrogram
 
-Jobs exceeding `sync_timeout` (default 30s) are automatically promoted to async execution. Report progress with the built-in `mcp_progress()` helper.
-
-### Example 12: Monte Carlo π Estimation (with Progress)
-
-**What it demonstrates:** Long-running async job, progress reporting, random sampling
-
-**Prerequisites:** None
+**What it demonstrates:** Time-frequency analysis of a chirp signal.
 
 ```matlab
-% Estimate π using Monte Carlo method
-% This will auto-promote to async if it takes > 30 seconds
+% Generate a chirp signal (frequency increases over time)
+fs = 1000;
+t = (0:1/fs:3)';
+f_start = 10;    % Start frequency
+f_end = 100;     % End frequency
 
-rng(42);  % Reproducible results
-n_trials = 5e6;  % 5 million trials
+% Linear chirp
+chirp_signal = chirp(t, f_start, t(end), f_end);
+
+% Compute spectrogram
+spectrogram(chirp_signal, [], [], [], fs, 'yaxis');
+title('Spectrogram of Chirp Signal');
+ylabel('Frequency (Hz)');
+xlabel('Time (s)');
+colorbar;
+```
+
+**Prerequisites:**
+- Signal Processing Toolbox
+
+**Expected output:**
+- Interactive spectrogram with frequency increasing over time
+
+---
+
+## Async Jobs & Progress Reporting
+
+Jobs exceeding `sync_timeout` (default 30 seconds) are automatically promoted to asynchronous background execution. Use `mcp_progress()` to report progress back to the agent.
+
+### Monte Carlo Pi Estimation
+
+**What it demonstrates:** Long-running async job with periodic progress updates.
+
+```matlab
+% Estimate pi using Monte Carlo method
+% This typically takes 60+ seconds, triggering async promotion
+
+n_trials = 1e7;  % 10 million trials
 inside_circle = 0;
 
-% Update progress every 500k trials
 for i = 1:n_trials
+    % Generate random point in [0,1]^2
     x = rand();
     y = rand();
+    
+    % Check if inside unit circle
     if x^2 + y^2 <= 1
         inside_circle = inside_circle + 1;
     end
     
-    % Report progress every 500k iterations
-    if mod(i, 5e5) == 0
+    % Report progress every 500K trials
+    if mod(i, 500000) == 0
         progress_pct = (i / n_trials) * 100;
-        msg = sprintf('Trial %d / %d (%.1f%%)', i, n_trials, progress_pct);
+        msg = sprintf('Trial %d / %d', i, n_trials);
         mcp_progress(__mcp_job_id__, progress_pct, msg);
     end
 end
 
-% Final result
+% Estimate pi
 pi_estimate = 4 * inside_circle / n_trials;
-fprintf('Estimated π: %.6f (actual: %.6f, error: %.6f%%)\n', ...
-    pi_estimate, pi, abs(pi_estimate - pi)/pi * 100);
+fprintf('Pi estimate: %.6f (error: %.6f)\n', pi_estimate, abs(pi_estimate - pi));
 ```
 
-**Agent prompt:** "Estimate π using a Monte Carlo simulation with 5 million random points and report progress every 500,000 trials"
-
-**Agent experience:**
-1. Agent calls `execute_code` with the above code
-2. Server returns immediately with `job_id: "job-xyz123"` and status `running`
-3. Agent polls `get_job_status("job-xyz123")` periodically:
-   - After 10s: `progress: 10%, message: "Trial 500000/5000000"`
-   - After 20s: `progress: 20%, message: "Trial 1000000/5000000"`
-   - ...
-4. After ~60s: `status: "completed"`, full result returned
-
-**Expected final output:**
-```
-Estimated π: 3.141627 (actual: 3.141593, error: 0.001%)
-```
-
----
-
-### Example 13: Large Matrix SVD Computation
-
-**What it demonstrates:** Heavy computation, timeout handling, decomposition
-
-**Prerequisites:** None
-
-```matlab
-% Compute SVD of a large random matrix
-fprintf('Creating 5000x5000 random matrix...\n');
-A = randn(5000, 5000);
-
-fprintf('Computing SVD (this may take 30+ seconds)...\n');
-[U, S, V] = svd(A);
-
-% Get singular values
-singular_vals = diag(S);
-
-fprintf('SVD complete.\n');
-fprintf('Matrix size: %d x %d\n', size(A, 1), size(A, 2));
-fprintf('Rank estimate (singular values > 1e-10): %d\n', sum(singular_vals > 1e-10));
-fprintf('Condition number: %.2e\n', singular_vals(1) / singular_vals(end));
-
-% Plot singular value decay
-loglog(1:min(100, length(singular_vals)), singular_vals(1:min(100, length(singular_vals))), 'b.-');
-xlabel('Index');
-ylabel('Singular Value (log scale)');
-title('Singular Value Spectrum (first 100)');
-grid on;
-```
-
-**Agent prompt:** "Compute the SVD of a 5000×5000 random matrix and show the singular value spectrum"
+**Prerequisites:**
+- MATLAB base language
+- `sync_timeout` must be < expected execution time (e.g., `sync_timeout: 30`)
 
 **Expected behavior:**
-- Code takes ~40 seconds
-- Auto-promotes to async after ~30 seconds
-- Returns job ID immediately
-- Agent polls for completion
-- Final result includes SVD computation stats and plot
+1. Agent receives `status: "running"` with `job_id` immediately
+2. Agent polls `get_job_status(job_id)` every few seconds
+3. Progress updates: 10%, 20%, ..., 100%
+4. Final result retrieved with `get_job_result(job_id)`
 
 ---
 
-### Example 14: Iterative Solver with Progress
+### Large Matrix SVD Computation
 
-**What it demonstrates:** Iterative algorithm, intermediate progress updates
-
-**Prerequisites:** None
+**What it demonstrates:** Memory-intensive async job with progress tracking.
 
 ```matlab
-% Solve Ax = b using conjugate gradient-like iteration (simplified)
+% Singular Value Decomposition of a large matrix
+% 5000x5000 = 25M elements
+
+n = 5000;
+fprintf('Creating %dx%d matrix...\n', n, n);
+A = randn(n, n);
+
+fprintf('Computing SVD...\n');
+tic;
+[U, S, V] = svd(A, 'econ');
+elapsed = toc;
+
+% Report metrics
+singular_values = diag(S);
+condition_number = singular_values(1) / singular_values(end);
+
+fprintf('SVD completed in %.1f seconds\n', elapsed);
+fprintf('Condition number: %.2e\n', condition_number);
+fprintf('Top 5 singular values: ');
+fprintf('%.4e ', singular_values(1:5));
+fprintf('\n');
+```
+
+**Prerequisites:**
+- MATLAB base language
+- Sufficient RAM (~500MB)
+
+---
+
+### Iterative Solver Convergence
+
+**What it demonstrates:** Solver with per-iteration progress reporting.
+
+```matlab
+% Solve Ax = b using Conjugate Gradient method
+% Report convergence progress per iteration
+
 n = 1000;
-A = diag(100:100+n-1);  % Diagonal matrix with eigenvalues 100..1099
+A = sprand(n, n, 0.01);
+A = A' * A;  % Make symmetric positive-definite
 b = randn(n, 1);
 
-x = zeros(n, 1);  % Initial guess
+tol = 1e-6;
+max_iter = n;
+
+% Simplified MATLAB CG iteration tracking
+x = zeros(n, 1);
 r = b - A*x;
 p = r;
 rsold = r' * r;
 
-max_iter = 500;
-tolerance = 1e-6;
-
-for i = 1:max_iter
+for iter = 1:max_iter
     Ap = A * p;
     alpha = rsold / (p' * Ap);
     x = x + alpha * p;
     r = r - alpha * Ap;
     rsnew = r' * r;
     
-    % Report progress
-    if mod(i, 50) == 0 || i == 1
+    % Report every 10 iterations
+    if mod(iter, 10) == 0
         residual = sqrt(rsnew);
-        progress_pct = (i / max_iter) * 100;
-        msg = sprintf('Iteration %d: residual = %.2e', i, residual);
+        progress_pct = min(100, (iter / max_iter) * 100);
+        msg = sprintf('Iter %d: residual = %.2e', iter, residual);
         mcp_progress(__mcp_job_id__, progress_pct, msg);
     end
     
-    if rsnew < tolerance^2
-        fprintf('Converged in %d iterations\n', i);
+    if sqrt(rsnew) < tol
+        fprintf('Converged in %d iterations\n', iter);
         break;
     end
     
@@ -579,165 +510,109 @@ for i = 1:max_iter
 end
 
 fprintf('Final residual: %.2e\n', sqrt(rsnew));
-fprintf('Solution norm: %.2f\n', norm(x));
 ```
 
-**Agent prompt:** "Solve a large system of linear equations using an iterative solver, reporting progress every 50 iterations"
-
-**Expected output:**
-```
-Iteration 50: residual = 1.23e-04
-Iteration 100: residual = 2.45e-06
-...
-Converged in 147 iterations
-Final residual: 9.87e-07
-Solution norm: 3.45
-```
+**Prerequisites:**
+- MATLAB base language
 
 ---
 
-## File Management Examples
+## File Operations
 
-### Example 15: Upload and Process Data
+### Reading Uploaded Data
 
-**What it demonstrates:** File upload, data reading, processing
-
-**Prerequisites:** None
+**What it demonstrates:** Loading a CSV file and computing statistics.
 
 ```matlab
-% Assume agent uploaded a CSV file named 'data.csv'
-% Read it back from the session temp directory
+% Read CSV file (previously uploaded by agent)
+% Files are in the session temp directory
 
-data_file = fullfile(__mcp_temp_dir__, 'data.csv');
-fprintf('Reading data from: %s\n', data_file);
-
-% Read CSV (simple tab/comma-separated)
-data = readmatrix(data_file);
-fprintf('Data shape: %d rows × %d columns\n', size(data, 1), size(data, 2));
-
-% Compute statistics
-fprintf('Column means: %s\n', mat2str(mean(data), 3));
-fprintf('Column stds:  %s\n', mat2str(std(data), 3));
-fprintf('Min values:   %s\n', mat2str(min(data), 3));
-fprintf('Max values:   %s\n', mat2str(max(data), 3));
-
-% Generate a plot
-boxplot(data);
-xlabel('Column');
-ylabel('Value');
-title('Data Distribution by Column');
-```
-
-**Agent workflow:**
-1. Upload CSV file: `upload_data("data.csv", base64_content)`
-2. Execute the MATLAB code above
-3. Read output stats and generated plot
-4. Agent can retrieve saved images with `read_image()`
-
----
-
-### Example 16: Save and Retrieve Results
-
-**What it demonstrates:** Writing files, saving figures, data retrieval
-
-**Prerequisites:** None
-
-```matlab
-% Generate results and save to session temp directory
-results_dir = __mcp_temp_dir__;
-
-% Create synthetic data
-x = linspace(0, 10, 100);
-y = sin(x) + 0.1*randn(size(x));
-
-% Save as CSV
-csv_file = fullfile(results_dir, 'analysis_results.csv');
-writematrix([x' y'], csv_file);
-fprintf('Saved CSV: %s\n', csv_file);
-
-% Save as MAT file
-mat_file = fullfile(results_dir, 'analysis_results.mat');
-save(mat_file, 'x', 'y');
-fprintf('Saved MAT: %s\n', mat_file);
-
-% Create and save a figure
-plot(x, y, 'b.', 'MarkerSize', 8);
-hold on;
-plot(x, sin(x), 'r-', 'LineWidth', 2);
-hold off;
-xlabel('x'); ylabel('y');
-title('Data vs Fit');
-legend('Noisy Data', 'True Curve');
-grid on;
-
-fig_file = fullfile(results_dir, 'analysis_plot.png');
-saveas(gcf, fig_file);
-fprintf('Saved figure: %s\n', fig_file);
-
-% List all files in temp directory
-files = dir(results_dir);
-fprintf('\nFiles in temp directory:\n');
-for i = 1:length(files)
-    if ~files(i).isdir
-        fprintf('  - %s (%d bytes)\n', files(i).name, files(i).bytes);
-    end
+% List available files
+dir_listing = dir('*.csv');
+if isempty(dir_listing)
+    error('No CSV files found');
 end
+
+filename = dir_listing(1).name;
+fprintf('Reading: %s\n', filename);
+
+% Load CSV
+T = readtable(filename);
+fprintf('Loaded table with %d rows, %d columns\n', height(T), width(T));
+
+% Display summary statistics
+summary_table = array2table([
+    min(T{:,:}),
+    max(T{:,:}),
+    mean(T{:,:}),
+    std(T{:,:})
+], 'VariableNames', T.Properties.VariableNames, ...
+   'RowNames', {'Min', 'Max', 'Mean', 'StdDev'});
+
+disp(summary_table);
 ```
 
-**Agent workflow:**
-1. Execute code above
-2. Server returns list of files created
-3. Agent retrieves CSV: `read_data("analysis_results.csv")`
-4. Agent retrieves plot: `read_image("analysis_plot.png")`
-5. Agent retrieves MAT summary: `read_data("analysis_results.mat", format="summary")`
+**Prerequisites:**
+- CSV file uploaded via `upload_data` tool
 
 ---
 
-### Example 17: Generate MATLAB Script Dynamically
+### Writing Results to .MAT File
 
-**What it demonstrates:** Script generation, syntax, readability
-
-**Prerequisites:** None
+**What it demonstrates:** Saving variables to a MATLAB .mat file for later retrieval.
 
 ```matlab
-% Generate a reusable MATLAB script dynamically
+% Perform analysis and save results
 
-script_dir = __mcp_temp_dir__;
-script_file = fullfile(script_dir, 'auto_generated_analysis.m');
+% Generate synthetic data
+t = linspace(0, 10, 1000);
+y = sin(t) + 0.1*randn(size(t));
 
-% Build script content
-script_content = [
-    "% Auto-generated analysis script\n"
-    "% Generated by MATLAB MCP Server\n\n"
-    "function results = auto_generated_analysis(input_data)\n"
-    "    %% Compute statistics\n"
-    "    results.mean = mean(input_data);\n"
-    "    results.std = std(input_data);\n"
-    "    results.median = median(input_data);\n"
-    "    results.iqr = iqr(input_data);\n"
-    "    \n"
-    "    %% Create visualization\n"
-    "    figure('Visible', 'off');\n"
-    "    histogram(input_data, 30);\n"
-    "    title('Distribution of Input Data');\n"
-    "    xlabel('Value');\n"
-    "    ylabel('Frequency');\n"
-    "    \n"
-    "    print(gcf, '-dpng', 'distribution.png');\n"
-    "    close(gcf);\n"
-    "end\n"
-];
+% Fit exponential decay model
+X = [ones(size(t')), t'];
+params = X \ y';
 
-% Write script
-fid = fopen(script_file, 'w');
+% Save all results to .mat
+results.time = t;
+results.data = y;
+results.parameters = params;
+results.timestamp = datetime('now');
+
+save('analysis_results.mat', '-struct', 'results');
+fprintf('Saved to analysis_results.mat\n');
+```
+
+**Prerequisites:**
+- None
+
+**Output:** `.mat` file in session temp directory, readable via `read_data` tool.
+
+---
+
+### Creating a MATLAB Script
+
+**What it demonstrates:** Generating a `.m` file programmatically, then reading it back.
+
+```matlab
+% Create a reusable function script
+
+script_content = sprintf([
+    '%% Auto-generated analysis script\n' ...
+    'function y = my_analysis(x)\n' ...
+    '  y = sin(x) + cos(x.^2);\n' ...
+    'end\n'
+]);
+
+% Write to file
+fid = fopen('my_analysis.m', 'w');
 fprintf(fid, script_content);
 fclose(fid);
 
-fprintf('Generated script: %s\n', script_file);
-fprintf('Script size: %d bytes\n', numel(script_content));
+fprintf('Created my_analysis.m\n');
 ```
 
-**Agent can then retrieve:** `read_script("auto_generated_analysis.m")`
+**Prerequisites:**
+- None
 
 ---
 
@@ -745,40 +620,51 @@ fprintf('Script size: %d bytes\n', numel(script_content));
 
 ### Minimal Configuration (Single User, Local)
 
-**File:** `config.yaml`
+**Use case:** Development, personal use, stdio transport.
+
+**File:** `config_minimal.yaml`
 
 ```yaml
 server:
+  name: "matlab-mcp-minimal"
   transport: "stdio"
-  log_level: "info"
+  log_level: "debug"
 
 pool:
   min_engines: 1
   max_engines: 2
+  matlab_root: null  # Auto-detect
 
 execution:
   sync_timeout: 30
-  max_execution_time: 600
+  temp_dir: "./temp"
 
-sessions:
-  max_sessions: 1
+output:
+  plotly_conversion: true
+  large_result_threshold: 50000
 
 security:
   blocked_functions_enabled: true
 ```
 
-**Use case:** Local agent testing, single MATLAB license
+**Launch:**
+```bash
+matlab-mcp --config config_minimal.yaml
+```
 
 ---
 
 ### Multi-User Server Configuration
 
-**File:** `config.yaml`
+**Use case:** Team deployment, SSE transport, reverse proxy auth.
+
+**File:** `config_multiuser.yaml`
 
 ```yaml
 server:
+  name: "matlab-mcp-team"
   transport: "sse"
-  host: "127.0.0.1"  # Bind to localhost only; expose via reverse proxy
+  host: "127.0.0.1"  # Behind reverse proxy only
   port: 8765
   log_level: "info"
 
@@ -789,169 +675,112 @@ pool:
   health_check_interval: 30
 
 execution:
-  sync_timeout: 30
-  max_execution_time: 3600
-  temp_dir: "/var/matlab-mcp/temp"
+  sync_timeout: 60  # Allow longer sync execution
+  max_execution_time: 3600  # 1 hour max
+  temp_dir: "./sessions"
 
-sessions:
-  max_sessions: 50
-  session_timeout: 3600
-  job_retention_seconds: 86400
+output:
+  plotly_conversion: true
+  thumbnail_enabled: true
+  large_result_threshold: 100000
 
 security:
   blocked_functions_enabled: true
   require_proxy_auth: true
   max_upload_size_mb: 500
 
-output:
-  plotly_conversion: true
-  thumbnail_enabled: true
+sessions:
+  max_sessions: 100
+  session_timeout: 7200  # 2 hours
 
 monitoring:
   enabled: true
   sample_interval: 10
-  dashboard_enabled: true
-  http_port: 8766
 ```
 
-**Use case:** Shared server serving multiple concurrent AI agents behind reverse proxy (nginx)
+**Deployment:**
+```bash
+# Behind nginx with authentication
+nginx -c /etc/nginx/matlab-mcp.conf
+matlab-mcp --config config_multiuser.yaml
+```
 
 ---
 
-### High-Performance Configuration
+### Custom Tools Configuration
 
-**File:** `config.yaml`
+**Use case:** Exposing domain-specific MATLAB functions as first-class MCP tools.
+
+**File:** `custom_tools.yaml`
 
 ```yaml
-pool:
-  min_engines: 8
-  max_engines: 32
-  scale_down_idle_timeout: 300
-  health_check_interval: 15
-  proactive_warmup_threshold: 0.7
-  queue_max_size: 200
+tools:
+  - name: "analyze_signal"
+    matlab_function: "signal_analysis.analyze"
+    description: "Analyze frequency content of a signal"
+    parameters:
+      signal:
+        type: "list"
+        description: "Time-series signal samples"
+      sampling_rate:
+        type: "float"
+        default: 1000.0
+        description: "Sampling rate in Hz"
+      fft_size:
+        type: "int"
+        default: 1024
+        description: "FFT window size"
+    returns:
+      description: "Struct with frequency bins and magnitudes"
 
-execution:
-  sync_timeout: 60
-  max_execution_time: 7200
-  workspace_isolation: true
-  engine_affinity: true
+  - name: "train_model"
+    matlab_function: "ml_suite.train_classifier"
+    description: "Train a classification model"
+    parameters:
+      training_data:
+        type: "string"
+        description: "Path to .mat file with X and y"
+      model_type:
+        type: "string"
+        default: "svm"
+        description: "Model type: 'svm', 'rf', 'nb'"
+      regularization:
+        type: "float"
+        default: 1.0
+        description: "Regularization parameter"
+    returns:
+      description: "Trained model struct"
 
-sessions:
-  max_sessions: 200
-
-monitoring:
-  enabled: true
-  sample_interval: 5
-  retention_days: 14
+  - name: "generate_report"
+    matlab_function: "reporting.generate_latex_report"
+    description: "Generate a LaTeX PDF report"
+    parameters:
+      title:
+        type: "string"
+        description: "Report title"
+      sections:
+        type: "dict"
+        description: "Section names and content"
+      output_filename:
+        type: "string"
+        default: "report.pdf"
+        description: "Output PDF filename"
+    returns:
+      description: "Path to generated PDF"
 ```
 
-**Use case:** High-throughput production workloads
-
----
-
-## Data Flow Diagram
-
-```mermaid
-sequenceDiagram
-    participant A as AI Agent
-    participant S as Server
-    participant J as Job Executor
-    participant P as Engine Pool
-    participant E as MATLAB Engine
-    
-    A->>S: execute_code(code)
-    activate S
-    S->>S: Validate security
-    S->>J: Create job
-    J->>P: Acquire engine
-    activate P
-    P->>E: (get or start)
-    activate E
-    P-->>J: Engine handle
-    deactivate P
-    J->>E: eval(code, stdout)
-    E-->>J: Results
-    deactivate E
-    J->>J: Format output
-    deactivate S
-    J-->>S: Result dict
-    S-->>A: MCP response
-    
-    P->>E: Release engine
-    Note over P: Engine returns to IDLE pool
+**Usage by agent:**
 ```
-
----
-
-## Quick Reference: Tool Signatures
-
-| Tool | Input | Output | Notes |
-|------|-------|--------|-------|
-| `execute_code(code)` | MATLAB string | Job ID or inline result | Auto-async if > 30s |
-| `check_code(code)` | MATLAB string | Linting issues | Static analysis |
-| `get_workspace()` | — | Variable list | Current session only |
-| `get_job_status(job_id)` | Job ID | Status, progress | Poll for updates |
-| `upload_data(filename, content_base64)` | File + data | Path, size | Max 100 MB default |
-| `read_data(filename, format)` | Filename | Content or summary | `.mat`, `.csv`, `.xlsx` |
-| `read_image(filename)` | Image file | Image content | `.png`, `.jpg`, `.gif` |
-| `list_files()` | — | Directory contents | Session temp dir |
-| `get_pool_status()` | — | Pool metrics | Engines, utilization |
-| `get_server_health()` | — | Health status | Healthy / degraded / unhealthy |
-
----
-
-## Troubleshooting Examples
-
-### Example: Code Blocked by Security Policy
-
-```matlab
-% This will be REJECTED with BlockedFunctionError:
-system('ls -la')
-```
-
-**Agent message:** "Blocked function: system() is not allowed. Use MATLAB alternatives like `dir()` for directory listing."
-
-**Workaround:**
-```matlab
-% Use MATLAB functions instead
-files = dir('.');
-disp({files.name}')
+analyze_signal(signal=[...], sampling_rate=8000)
+train_model(training_data="data.mat", model_type="rf")
+generate_report(title="Q4 Analysis", sections={...})
 ```
 
 ---
 
-### Example: Job Timeout
+## Next Steps
 
-```matlab
-% This will auto-promote to async (takes ~45 seconds):
-tic
-pause(45)
-toc
-```
-
-**Agent experience:**
-1. Receives `job_id: "job-abc"` with status `running`
-2. Polls `get_job_status("job-abc")` until completion
-3. Once done, calls `get_job_result("job-abc")` for full output
-
----
-
-### Example: Large Result Truncation
-
-```matlab
-% Generate very large output (won't all be returned inline)
-big_data = randn(10000, 10000);
-disp(big_data);  % Would be huge!
-```
-
-**Server behavior:**
-1. Captures output
-2. Detects truncation needed (> 50KB)
-3. Saves to file in temp directory
-4. Returns `output_saved: "output_large.txt"` in response
-5. Agent can retrieve with `read_data("output_large.txt")`
-
----
-
-This Examples page provides progressions from basic to advanced scenarios. For more help, refer to the [Configuration Guide](./Configuration.md), [Async Jobs](./Async-Jobs.md), and [Custom Tools](./Custom-Tools.md) sections.
+- **Explore the [Configuration](Configuration.md) guide** for all tuning options
+- **Read [Async Jobs](Async-Jobs.md)** for deeper progress-reporting patterns
+- **Check [Security](Security.md)** before deploying to shared servers
+- **See [Custom Tools](Custom-Tools.md)** for exposing your own `.m` functions
