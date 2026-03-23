@@ -4,576 +4,632 @@
 
 ### MATLAB Engine API Not Found
 
-**Symptom:** `ModuleNotFoundError: No module named 'matlab'` or `import matlab.engine` fails
+**Symptom:** `ModuleNotFoundError: No module named 'matlab.engine'` or `Engine start timeout`
 
-**Likely Cause:** The MATLAB Engine API for Python is not installed, or installed for a different Python version
+**Likely Cause:** MATLAB Engine for Python is not installed, or MATLAB version is incompatible.
 
 **Solution:**
 
-1. **Verify MATLAB is installed:**
+1. **Verify MATLAB version (R2020b or later required):**
    ```bash
-   # macOS/Linux
-   ls /usr/local/MATLAB/R*/extern/engines/python
-   
-   # Windows
-   dir "C:\Program Files\MATLAB\R*\extern\engines\python"
+   matlab -r "version" -nojvm -batch
    ```
 
-2. **Install the Engine API for your Python version:**
-   ```bash
-   # macOS/Linux
-   cd /usr/local/MATLAB/R2023b/extern/engines/python
-   pip install .
+2. **Install MATLAB Engine API:**
    
-   # Windows (in Command Prompt, not PowerShell)
-   cd "C:\Program Files\MATLAB\R2023b\extern\engines\python"
+   **Windows:**
+   ```cmd
+   cd "C:\Program Files\MATLAB\R2024a\extern\engines\python"
+   pip install .
+   ```
+   
+   **macOS/Linux:**
+   ```bash
+   cd /Applications/MATLAB_R2024a.app/extern/engines/python  # macOS
+   # or
+   cd /usr/local/MATLAB/R2024a/extern/engines/python        # Linux
    pip install .
    ```
 
 3. **Verify installation:**
    ```bash
-   python -c "import matlab.engine; print('✓ MATLAB Engine API ready')"
+   python -c "import matlab.engine; print('Engine API OK')"
    ```
 
-4. **Check Python version:** The Engine API requires Python 3.9+ for MATLAB R2023b+. For older MATLAB:
-   ```yaml
-   # If using MATLAB R2021b or earlier
-   pool:
-     matlab_root: "/path/to/MATLAB"  # Explicitly set
-   ```
+4. **If still failing, check Python compatibility:**
+   - Engine API requires Python 3.9+
+   - MATLAB R2024a requires Python 3.9–3.12
+   - Run: `python --version`
 
-### Permission Denied During Installation
+### Failed to Start MATLAB Engine
 
-**Symptom:** `PermissionError` when running `pip install` on Windows
+**Symptom:** `Engine start timeout` or `MatlabExecutionError: Engine is not alive`
 
-**Likely Cause:** User lacks permission to write to Python site-packages or virtual environment not active
+**Likely Cause:** MATLAB startup is slow, or engines keep crashing.
 
 **Solution:**
 
-1. **Use a virtual environment:**
+1. **Increase engine start timeout:**
+   ```yaml
+   pool:
+     engine_start_timeout: 300  # 5 minutes instead of 120s
+   ```
+
+2. **Check MATLAB startup paths are valid:**
+   ```yaml
+   workspace:
+     default_paths:
+       - "/valid/path/to/code"
+       - "/another/valid/path"
+   ```
+   Invalid paths can cause MATLAB startup to fail silently.
+
+3. **Enable debug logging and check logs:**
+   ```yaml
+   server:
+     log_level: "debug"
+   ```
+   Review `./logs/server.log` for MATLAB error messages.
+
+4. **Test MATLAB interactively:**
    ```bash
-   python -m venv .venv
-   .venv\Scripts\activate  # Windows
-   source .venv/bin/activate  # macOS/Linux
+   matlab -r "disp('MATLAB works')" -nojvm -batch
+   ```
+
+### Python Virtual Environment Issues
+
+**Symptom:** `pip install matlab-mcp` fails with permission errors
+
+**Likely Cause:** Installing into system Python instead of virtual environment.
+
+**Solution:**
+
+1. **Create and activate virtual environment:**
+   
+   **Windows (PowerShell):**
+   ```powershell
+   python -m venv venv
+   .\venv\Scripts\Activate.ps1
+   ```
+   
+   **macOS/Linux:**
+   ```bash
+   python -m venv venv
+   source venv/bin/activate
+   ```
+
+2. **Install in virtual environment:**
+   ```bash
    pip install matlab-mcp
    ```
 
-2. **Run Command Prompt as Administrator** (Windows only)
-
-3. **For MATLAB Engine API install:** Run Command Prompt as Administrator and retry
-
-### install.bat Fails on Windows
+### Windows installer (install.bat) fails
 
 **Symptom:** `install.bat` exits with error code
 
-**Likely Cause:** Python not found, MATLAB not installed, or virtual environment creation failed
+**Likely Cause:** Python 3.10+ not found, or MATLAB installation not detected.
 
 **Solution:**
 
-1. **Run in Command Prompt (not PowerShell)** and note the error message
-2. **Verify Python is installed and on PATH:**
-   ```bash
+1. **Verify Python 3.10+:**
+   ```cmd
    python --version
    ```
-3. **Verify MATLAB is installed:**
-   ```bash
-   dir "C:\Program Files\MATLAB"
+
+2. **Manually specify MATLAB root:**
+   Edit `install.bat` and set:
+   ```batch
+   set MATLAB_ROOT=C:\Program Files\MATLAB\R2024a
    ```
-4. **Check virtual environment location:** `install.bat` creates `.venv` in the current directory—ensure it's writable
+
+3. **Run with administrator privileges:**
+   Right-click `cmd.exe` → "Run as administrator" → run `install.bat`
+
+4. **Check for required wheels in vendor directory:**
+   ```cmd
+   dir vendor\
+   ```
 
 ---
 
-## Runtime Issues
+## Runtime Execution Issues
 
-### MATLAB Engine Won't Start
+### Code Execution Timeout
 
-**Symptom:** Server logs show `Engine startup timeout` or engines stay in `STARTING` state
+**Symptom:** Job runs past `sync_timeout` and is promoted to async, or job hits `max_execution_time` and is killed
 
-**Likely Cause:** 
-- MATLAB installation incomplete or unreachable
-- Engine pool timeout too short
-- System resource exhaustion (especially on macOS)
-
-**Step-by-step solution:**
-
-```yaml
-# 1. First, verify MATLAB can be reached
-pool:
-  matlab_root: null  # Auto-detect first
-  engine_start_timeout: 120  # seconds
-```
-
-2. **Test MATLAB manually:**
-   ```bash
-   # macOS/Linux
-   /usr/local/MATLAB/R2024a/bin/matlab -r "disp('OK'); quit;"
-   
-   # Windows Command Prompt
-   "C:\Program Files\MATLAB\R2024a\bin\matlab.exe" -r "disp('OK'); quit;"
-   ```
-
-3. **If manual MATLAB fails:** MATLAB installation is broken, reinstall
-4. **If manual MATLAB works:** Increase timeout:
-   ```yaml
-   pool:
-     engine_start_timeout: 300  # Try 5 minutes
-   ```
-
-5. **Check system resources:**
-   ```bash
-   # macOS/Linux: free memory
-   free -h
-   
-   # Windows: Task Manager → Performance
-   ```
-
-6. **On macOS only:** Reduce max engines (known stability issue):
-   ```yaml
-   pool:
-     max_engines: 2
-   ```
-
-### "Address already in use" Error
-
-**Symptom:** Server fails to start with `OSError: Address already in use`
-
-**Likely Cause:** Another server instance already running on the same port
+**Likely Cause:** Code is slow, or contains infinite loop.
 
 **Solution:**
 
-1. **Find and stop the other instance:**
-   ```bash
-   # macOS/Linux
-   lsof -i :8765  # Find process on port 8765
-   kill -9 <PID>
-   
-   # Windows PowerShell
-   Get-NetTCPConnection -LocalPort 8765 | Select-Object OwningProcess
-   Stop-Process -Id <PID> -Force
+1. **For legitimate long-running code, use async execution:**
+   ```matlab
+   mcp_progress(__mcp_job_id__, 0, 'Starting long computation...');
+   for i = 1:1000000
+       result = expensive_computation(i);
+       if mod(i, 10000) == 0
+           pct = 100 * i / 1000000;
+           mcp_progress(__mcp_job_id__, pct, sprintf('Iteration %d', i));
+       end
+   end
    ```
 
-2. **Or use a different port:**
+2. **Increase sync or max execution time (use cautiously):**
    ```yaml
-   server:
-     port: 8766
-   monitoring:
-     http_port: 8767
+   execution:
+     sync_timeout: 60        # Allow 60s for sync before async promotion
+     max_execution_time: 604800  # 1 week hard limit
    ```
 
-### Session Expires Too Quickly
+3. **Check for infinite loops or deadlocks:**
+   - Add `disp()` statements to track progress
+   - Use `cancel_job` to terminate stuck jobs
+   - Review code for logic errors
 
-**Symptom:** Agent says "session not found" or temp files deleted prematurely
+### Job Gets Cancelled Unexpectedly
 
-**Likely Cause:** `session_timeout` is too short for long-running workflows
+**Symptom:** Job status is `cancelled` but you didn't call `cancel_job`
+
+**Likely Cause:** Job exceeded `max_execution_time` or engine crashed.
 
 **Solution:**
 
-```yaml
-sessions:
-  session_timeout: 7200  # Increase from default 3600 (1 hour) to 2 hours
-  job_retention_seconds: 172800  # Retain completed job data for 2 days
-```
+1. **Check server logs:**
+   ```bash
+   tail -f ./logs/server.log
+   ```
+   Look for "execution timeout" or "engine crash" messages.
+
+2. **Increase max execution time** if code legitimately needs more time:
+   ```yaml
+   execution:
+     max_execution_time: 604800  # 7 days
+   ```
+
+3. **Check for memory leaks or resource exhaustion** that cause engine crashes.
+
+### Blocked Function Error
+
+**Symptom:** `BlockedFunctionError: Function 'system' is blocked for security`
+
+**Likely Cause:** Code calls a dangerous function like `system()`, `eval()`, or `!command`.
+
+**Solution:**
+
+1. **Replace with MATLAB-native alternatives:**
+   
+   | Blocked | Alternative |
+   |---------|-------------|
+   | `system('ls')` | `dir`, `ls` |
+   | `system('mkdir foo')` | `mkdir('foo')` |
+   | `!dir` | `dir` |
+   | `eval('x=1')` | `assignin('caller', 'x', 1)` (still blocked) |
+   | `feval(fcn)` | `feval(fcn)` is blocked, use direct call or function handle |
+
+2. **If you trust the code, disable blocklist:**
+   ```yaml
+   security:
+     blocked_functions_enabled: false  # NOT recommended for shared deployments
+   ```
+
+3. **Remove specific functions from blocklist:**
+   ```yaml
+   security:
+     blocked_functions:
+       - "eval"
+       - "feval"
+       # "system" removed
+   ```
+
+### Workspace Variables Lost Between Executions
+
+**Symptom:** Variable from previous job is not accessible in new job
+
+**Likely Cause:** `workspace_isolation: true` clears workspace between jobs.
+
+**Solution:**
+
+1. **To persist variables across jobs, set isolation to false:**
+   ```yaml
+   execution:
+     workspace_isolation: false
+   ```
+   ⚠️ **Warning:** Shared workspace can cause unexpected interactions between jobs.
+
+2. **Or save variables to disk and reload:**
+   ```matlab
+   % First job
+   save('mydata.mat', 'x', 'y', 'z');
+   
+   % Second job
+   load('mydata.mat');  % x, y, z restored
+   ```
+
+### Large Results Truncated or Saved to File
+
+**Symptom:** Output shows "Result saved to file: result_12345.txt" instead of inline output
+
+**Likely Cause:** Result exceeds `max_inline_text_length` or has too many elements.
+
+**Solution:**
+
+1. **Increase result size limits:**
+   ```yaml
+   output:
+     max_inline_text_length: 100000    # 100KB instead of 50KB
+     large_result_threshold: 50000     # 50k elements instead of 10k
+   ```
+
+2. **Or retrieve full result from job:**
+   ```
+   Use get_job_result(job_id) to fetch the complete output file
+   ```
+
+3. **Summarize output in MATLAB:**
+   ```matlab
+   % Instead of returning entire matrix
+   summary = struct('size', size(large_matrix), 'dtype', class(large_matrix), ...
+                    'mean', mean(large_matrix(:)), 'std', std(large_matrix(:)));
+   disp(summary);
+   ```
 
 ---
 
 ## Configuration Issues
 
-### Custom Tools Not Loading
+### Engine Pool Never Reaches Minimum Size
 
-**Symptom:** Custom tools defined in `custom_tools.yaml` don't appear in agent's tool list
+**Symptom:** Pool shows `available: 0` even after startup
 
-**Likely Cause:** 
-- File path in config is wrong
-- YAML syntax error in custom_tools.yaml
-- No `custom_tools:` section in config.yaml
-
-**Step-by-step solution:**
-
-1. **Check config.yaml includes custom tools reference:**
-   ```yaml
-   custom_tools:
-     config_file: "./custom_tools.yaml"  # Path relative to config.yaml
-   ```
-
-2. **Verify custom_tools.yaml exists and has valid YAML:**
-   ```bash
-   # Test YAML syntax
-   python -c "import yaml; yaml.safe_load(open('custom_tools.yaml'))"
-   # If no error, YAML is valid
-   ```
-
-3. **Check tool definition format:**
-   ```yaml
-   tools:
-     - name: "my_tool"
-       matlab_function: "my_matlab_func"
-       parameters:
-         - name: "input"
-           type: "string"
-           description: "Input data"
-       returns: "result object"
-   ```
-
-4. **Restart the server** after changing custom_tools.yaml
-
-5. **Enable debug logging** to see load errors:
-   ```yaml
-   server:
-     log_level: "debug"
-   ```
-   Then check `./logs/server.log` for `custom_tools` errors
-
-### Environment Variables Not Overriding Config
-
-**Symptom:** Set `MATLAB_MCP_POOL_MAX_ENGINES=20` but still using config file value
-
-**Likely Cause:** Environment variable name is wrong or case-sensitive
+**Likely Cause:** Engines fail to start, or `min_engines` is too high for system resources.
 
 **Solution:**
 
-Environment variables use the format: `MATLAB_MCP_<SECTION>_<KEY>`
-
-```bash
-# ✓ Correct
-export MATLAB_MCP_POOL_MAX_ENGINES=20
-export MATLAB_MCP_SERVER_LOG_LEVEL=debug
-export MATLAB_MCP_EXECUTION_SYNC_TIMEOUT=60
-
-# ✗ Wrong (case-sensitive on Linux/macOS)
-export MATLAB_MCP_pool_max_engines=20  # lowercase
-export matlab_mcp_POOL_MAX_ENGINES=20  # mixed case
-```
-
-### Relative Paths Not Resolving Correctly
-
-**Symptom:** Logs or temp files created in wrong directory
-
-**Likely Cause:** Config uses relative paths but server runs from different working directory
-
-**Solution:**
-
-1. **Use absolute paths in config.yaml:**
-   ```yaml
-   server:
-     log_file: "/var/log/matlab-mcp/server.log"
-     result_dir: "/var/data/matlab-mcp/results"
-   execution:
-     temp_dir: "/tmp/matlab-mcp"
-   ```
-
-2. **Or run server from the config directory:**
+1. **Check pool startup errors in logs:**
    ```bash
-   cd /path/to/config
-   matlab-mcp  # Will resolve ./logs, ./temp relative to /path/to/config
+   grep "engine.*start\|pool.*fail" ./logs/server.log
    ```
 
----
-
-## Network & SSE Issues
-
-### SSE Connection Refused from Remote Client
-
-**Symptom:** Connecting to `http://server-ip:8765/sse` gives "Connection refused" or "Network unreachable"
-
-**Likely Cause:**
-- Server not running on that address
-- Firewall blocking port 8765
-- Reverse proxy not forwarding SSE requests correctly
-
-**Step-by-step solution:**
-
-1. **Verify server is listening:**
-   ```bash
-   # From server machine
-   netstat -tuln | grep 8765  # Linux
-   netstat -ab | findstr 8765  # Windows
-   # Should show server listening on 0.0.0.0:8765 or 127.0.0.1:8765
-   ```
-
-2. **Check server config allows remote connections:**
-   ```yaml
-   server:
-     transport: "sse"
-     host: "0.0.0.0"  # Not 127.0.0.1 for remote access
-     port: 8765
-   ```
-
-3. **Test from server machine locally first:**
-   ```bash
-   curl http://127.0.0.1:8765/health
-   ```
-
-4. **Test firewall:**
-   ```bash
-   # Linux
-   sudo ufw allow 8765
-   
-   # macOS
-   sudo defaults write /Library/Preferences/com.apple.alf.plist 'globalstate' -int 0
-   # Or use System Preferences → Security & Privacy
-   ```
-
-5. **If behind reverse proxy:** Ensure proxy forwards SSE connection upgrades:
-   ```nginx
-   # nginx example
-   location /sse {
-       proxy_pass http://localhost:8765;
-       proxy_set_header Connection "upgrade";
-       proxy_set_header Upgrade "websocket";
-       proxy_buffering off;
-   }
-   ```
-
-### High Latency or Slow Response Times
-
-**Symptom:** Agent sees long delays between request and response
-
-**Likely Cause:**
-- All engines busy
-- MATLAB code running slowly
-- Network latency (for SSE)
-
-**Solution:**
-
-1. **Check engine pool utilization:**
-   ```
-   Call get_pool_status tool → check "busy" vs "available"
-   ```
-
-2. **If most engines busy, increase pool size:**
+2. **Reduce min_engines to match system capacity:**
    ```yaml
    pool:
-     max_engines: 20  # Increase from default 10
-     min_engines: 4   # Pre-warm more engines
+     min_engines: 2  # Start conservatively
+     max_engines: 4
    ```
 
-3. **Check MATLAB code performance:**
-   ```matlab
-   % Add timing
-   tic;
-   % ... your code ...
-   toc  % Shows elapsed time
-   ```
-
-4. **For SSE, check network latency:**
+3. **Verify MATLAB installation and licenses:**
    ```bash
-   # From client
-   ping server-address
-   # Aim for <50ms latency
+   matlab -r "license('test', 'all')" -nojvm -batch
+   ```
+
+### Configuration File Not Loaded
+
+**Symptom:** Changes to `config.yaml` don't take effect
+
+**Likely Cause:** Server is using default config, or config path is wrong.
+
+**Solution:**
+
+1. **Specify config path on startup:**
+   ```bash
+   matlab-mcp --config ./config.yaml --transport stdio
+   ```
+
+2. **Verify config file location:**
+   ```bash
+   ls -la ./config.yaml
+   cat ./config.yaml | head -20
+   ```
+
+3. **Check for YAML syntax errors:**
+   ```bash
+   python -c "import yaml; yaml.safe_load(open('config.yaml'))"
+   ```
+   If this fails, fix YAML indentation/syntax.
+
+### Environment Variables Not Applied
+
+**Symptom:** `MATLAB_MCP_*` environment variables are ignored
+
+**Likely Cause:** Typo in variable name, or incorrect type coercion.
+
+**Solution:**
+
+1. **Use correct environment variable names:**
+   ```bash
+   # Correct
+   export MATLAB_MCP_POOL_MAX_ENGINES=8
+   export MATLAB_MCP_SERVER_TRANSPORT=sse
+   export MATLAB_MCP_EXECUTION_WORKSPACE_ISOLATION=false
+   
+   # Incorrect (won't work)
+   export MATLAB_MAX_ENGINES=8  # Missing MCP_ prefix
+   export MATLAB_MCP_POOL_MAXENGINES=8  # Wrong name
+   ```
+
+2. **Verify environment variable is set:**
+   ```bash
+   echo $MATLAB_MCP_POOL_MAX_ENGINES
+   ```
+
+3. **Check type coercion for booleans:**
+   ```bash
+   # Boolean values must be "true" or "false" (lowercase)
+   export MATLAB_MCP_SECURITY_BLOCKED_FUNCTIONS_ENABLED=false
    ```
 
 ---
 
-## Code Execution Issues
+## Network & Transport Issues
 
-### "Function 'X' is Blocked" Error
+### SSE Connection Refused
 
-**Symptom:** `BlockedFunctionError: Function 'system' is blocked for security`
+**Symptom:** Client can't connect to `http://localhost:8765/sse`
 
-**Likely Cause:** Function is in the security blocklist
-
-**Solution:**
-
-1. **Use MATLAB-native alternatives** (recommended):
-   | Blocked | Alternative | Example |
-   |---------|-------------|---------|
-   | `system()` | File/dir functions | `copyfile`, `mkdir`, `dir` |
-   | `system()` | Env functions | `getenv`, `setenv` |
-   | `eval()` | `feval()` or `handles` | `feval('func', arg)` |
-   | `unix()` / `dos()` | Native functions | Use `copyfile`, `rmdir` |
-
-2. **Disable blocklist** (personal use only):
-   ```yaml
-   security:
-     blocked_functions_enabled: false
-   ```
-
-3. **Remove specific functions** (risky for shared servers):
-   ```yaml
-   security:
-     blocked_functions:
-       - "perl"
-       - "python"
-       # system removed from list
-   ```
-
-### Code Returns Empty Output
-
-**Symptom:** Code executes (no error) but returns empty text/no output
-
-**Likely Cause:** 
-- Code produces no explicit output
-- Output is in workspace variables (not displayed)
-- Result exceeds size limit and was saved to file
+**Likely Cause:** Server not running, wrong port, or firewall blocking.
 
 **Solution:**
 
-1. **Add explicit output to code:**
-   ```matlab
-   % Bad - no output
-   result = magic(10);
+1. **Start server in SSE mode:**
+   ```bash
+   matlab-mcp --transport sse
+   ```
+
+2. **Check server is listening:**
    
-   % Good - displays result
-   disp(result)
-   % Or
-   result = magic(10)  % Without semicolon
+   **Windows:**
+   ```cmd
+   netstat -ano | findstr :8765
+   ```
+   
+   **macOS/Linux:**
+   ```bash
+   lsof -i :8765
    ```
 
-2. **Check for large results saved to file:**
-   ```
-   If job result says "output saved to file", call list_files and read the file
-   ```
-
-3. **Increase output limits:**
-   ```yaml
-   output:
-     max_inline_text_length: 100000  # Default 50000
-     large_result_threshold: 50000   # Default 10000
-   ```
-
-### Job Stuck in "Running" State Forever
-
-**Symptom:** Job never completes, progress never updates
-
-**Likely Cause:**
-- Infinite loop in MATLAB code
-- Deadlock waiting for input
-- Engine crashed silently
-
-**Solution:**
-
-1. **Cancel the job:**
-   ```
-   Call cancel_job with the job_id
-   ```
-
-2. **Check if code has infinite loop:**
-   ```matlab
-   % Add progress reporting for debugging
-   for i = 1:n
-       mcp_progress(__mcp_job_id__, i/n*100, sprintf('Iteration %d/%d', i, n));
-       % ... work ...
-   end
-   ```
-
-3. **Increase max_execution_time if needed:**
-   ```yaml
-   execution:
-     max_execution_time: 172800  # 48 hours instead of 24
-   ```
-
-4. **Check engine health:**
-   ```
-   Call get_pool_status → see if engines show as "busy" or "idle"
-   If stuck "busy", restart the server
-   ```
-
-### Plot/Visualization Not Generating
-
-**Symptom:** Code creates a figure but no plot returned
-
-**Likely Cause:**
-- Figure not created (`gcf` empty)
-- Plotly converter doesn't support plot type
-- Plot too complex for interactive conversion
-
-**Solution:**
-
-1. **Ensure figure is created:**
-   ```matlab
-   % Good
-   figure;
-   plot(x, y);
-   % or
-   figure('Visible', 'on');
-   ```
-
-2. **Use supported plot types:**
-   ```
-   ✓ Supported: line, scatter, bar, histogram, surface, image, heatmap, 3D surface
-   ✗ Limited: complex multi-axes, custom graphics objects, subplots (partial)
-   ```
-
-3. **Check Plotly converter is enabled:**
-   ```yaml
-   output:
-     plotly_conversion: true
-   ```
-
-4. **Fall back to static image:**
-   ```yaml
-   output:
-     plotly_conversion: false  # Use PNG instead
-     static_image_format: "png"
-   ```
-
-5. **Check logs for conversion errors:**
+3. **Verify port in config:**
    ```yaml
    server:
-     log_level: "debug"
+     port: 8765
+     host: 0.0.0.0  # Allow external connections
    ```
-   Look for "plotly" or "mcp_extract_props" errors in `./logs/server.log`
+
+4. **Open firewall:**
+   ```bash
+   # Linux (UFW)
+   sudo ufw allow 8765
+   
+   # macOS (built-in firewall)
+   sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate on
+   ```
+
+5. **Test connectivity:**
+   ```bash
+   curl http://localhost:8765/health
+   ```
+
+### Session Not Persistent (SSE)
+
+**Symptom:** Variables from one request are missing in the next request
+
+**Likely Cause:** Different session IDs being used for each request, or session expired.
+
+**Solution:**
+
+1. **Ensure client reuses same session ID:**
+   - First request: MCP server assigns `session_id`
+   - Subsequent requests: client must include same `session_id` in headers
+   - Check client documentation for session handling
+
+2. **Increase session timeout:**
+   ```yaml
+   sessions:
+     session_timeout: 7200  # 2 hours instead of 1 hour
+   ```
+
+3. **Check session directory for corruption:**
+   ```bash
+   ls -la ./temp/
+   du -sh ./temp/*
+   ```
+
+### Dashboard Not Loading (Monitoring)
+
+**Symptom:** `http://localhost:8766/dashboard` returns 404 or blank page
+
+**Likely Cause:** Monitoring disabled, or dashboard port misconfigured.
+
+**Solution:**
+
+1. **Enable monitoring:**
+   ```yaml
+   monitoring:
+     enabled: true
+     dashboard_enabled: true
+     http_port: 8766
+   ```
+
+2. **Check dashboard is running:**
+   ```bash
+   curl http://localhost:8766/health
+   ```
+
+3. **Verify both ports are open:**
+   - MCP server: `8765` (or configured port)
+   - Dashboard: `8766` (or configured port)
 
 ---
 
-## Monitoring & Diagnostics
+## Security Issues
 
-### Health Status Shows "Unhealthy"
+### Upload Fails: "File Too Large"
 
-**Symptom:** `get_server_health` returns `status: "unhealthy"`
+**Symptom:** `upload_data` returns error even for reasonable-sized files
 
-**Likely Cause:**
-- Engine pool severely depleted
-- Error rate very high
-- Memory/CPU critically low
+**Likely Cause:** File exceeds `max_upload_size_mb`.
 
-**Diagnosis:**
+**Solution:**
 
-1. **Check detailed health info:**
-   ```
-   Call get_server_health → read "issues" array
+1. **Increase upload limit:**
+   ```yaml
+   security:
+     max_upload_size_mb: 500  # Instead of default 100MB
    ```
 
-2. **Check metrics:**
+2. **Split large files:**
+   ```matlab
+   % Upload in chunks if file > 100MB
+   chunk_size = 50e6;  % 50MB
    ```
-   Call get_server_metrics → review pool, jobs, errors sections
+
+### Filename Rejected
+
+**Symptom:** `upload_data` rejects filename like `../../etc/passwd`
+
+**Likely Cause:** Filename contains path traversal characters.
+
+**Solution:**
+
+1. **Use safe filenames:**
+   ```
+   ✓ data.csv
+   ✓ results_2024_01_15.mat
+   ✓ signal_fft_analysis.txt
+   ✗ ../../etc/passwd
+   ✗ /absolute/path/file.txt
+   ✗ file\with\backslashes.mat
    ```
 
-3. **Solutions vary by issue:**
-   - **High utilization (>90%):** Increase `max_engines`
-   - **Many errors:** Review error log with `get_error_log`, check MATLAB code
-   - **Memory low:** Reduce `max_engines` or increase system RAM
+2. **Sanitize before uploading:**
+   ```python
+   import os
+   safe_name = os.path.basename(filename)  # Remove path
+   safe_name = "".join(c for c in safe_name if c.isalnum() or c in "._- ")
+   ```
 
-### Metrics Database Grows Too Large
+---
 
-**Symptom:** `./monitoring/metrics.db` grows to GB size
+## Platform-Specific Issues
 
-**Likely Cause:** Metrics retention period too long or sampling interval too frequent
+### macOS: "Too Many Engines" Warning
+
+**Symptom:** Warning: "Running more than 4 matlab.engine instances on macOS has known stability issues"
+
+**Explanation:** MATLAB on macOS has engine pool limits.
 
 **Solution:**
 
 ```yaml
-monitoring:
-  retention_days: 7  # Default, prune older data
-  sample_interval: 10  # seconds, default
-  # Reduce one or both to shrink DB
+pool:
+  max_engines: 4  # Cap at 4 on macOS
 ```
 
-Or manually prune:
+### Windows: "Path Not Found" for MATLAB Root
 
-```bash
-# Delete old metrics
-rm ./monitoring/metrics.db
-# Server will recreate it on next start
-```
+**Symptom:** Server can't find MATLAB, or error about invalid `matlab_root`
+
+**Likely Cause:** MATLAB path format or version mismatch.
+
+**Solution:**
+
+1. **Specify explicit path:**
+   ```yaml
+   pool:
+     matlab_root: "C:\\Program Files\\MATLAB\\R2024a"
+   ```
+
+2. **Use forward slashes (cross-platform):**
+   ```yaml
+   pool:
+     matlab_root: "C:/Program Files/MATLAB/R2024a"
+   ```
+
+3. **Verify MATLAB installation:**
+   ```cmd
+   dir "C:\Program Files\MATLAB\R2024a"
+   ```
+
+### Linux: MATLAB Engine Installation Fails
+
+**Symptom:** `pip install .` fails in MATLAB Engine directory
+
+**Likely Cause:** Missing build tools or incompatible compiler.
+
+**Solution:**
+
+1. **Install development tools:**
+   ```bash
+   # Ubuntu/Debian
+   sudo apt-get install build-essential python3-dev
+   
+   # RHEL/CentOS
+   sudo yum install gcc python3-devel
+   ```
+
+2. **Ensure Python 3.9+ is available:**
+   ```bash
+   python3 --version
+   python3 -m pip install --upgrade pip
+   ```
 
 ---
 
-## Enabling Debug Logging
+## Plotting & Output Issues
 
-To diagnose problems, enable verbose logging:
+### Plotly Conversion Failed
 
-### Method 1: Configuration File
+**Symptom:** Plot shows only text output, no interactive Plotly chart
+
+**Likely Cause:** Figure uses unsupported plot type, or `mcp_extract_props.m` failed.
+
+**Solution:**
+
+1. **Check supported plot types:**
+   - ✓ Line plots, scatter, bar, histogram
+   - ✓ Surface, mesh, image
+   - ✗ Custom graphics objects, legends outside plot, complex subplots
+   
+2. **Simplify plot:**
+   ```matlab
+   % Supported
+   plot(x, y); grid on; xlabel('X'); ylabel('Y');
+   
+   % May not convert
+   s = surf(X, Y, Z); s.EdgeColor = 'interp'; % Custom styling
+   ```
+
+3. **Disable Plotly and use static images:**
+   ```yaml
+   output:
+     plotly_conversion: false
+   ```
+
+### Image Generation Failed
+
+**Symptom:** `read_image` returns error "PIL/Pillow not installed"
+
+**Likely Cause:** Pillow dependency missing.
+
+**Solution:**
+
+1. **Install Pillow:**
+   ```bash
+   pip install Pillow
+   ```
+
+2. **Or disable image thumbnails:**
+   ```yaml
+   output:
+     thumbnail_enabled: false
+   ```
+
+---
+
+## Diagnostics & Debug Logging
+
+### Enable Debug Logging
+
+**To debug server issues, enable debug-level logging:**
 
 ```yaml
 server:
@@ -581,149 +637,109 @@ server:
   log_file: "./logs/server.log"
 ```
 
-### Method 2: Environment Variable
-
+Or via environment:
 ```bash
 export MATLAB_MCP_SERVER_LOG_LEVEL=debug
-matlab-mcp
+matlab-mcp --transport stdio
 ```
 
-### Method 3: CLI Argument
+### Collect Diagnostic Information for Bug Reports
+
+When reporting issues, gather this information:
+
+1. **System info:**
+   ```bash
+   python --version
+   matlab -r "version" -nojvm -batch
+   uname -a  # macOS/Linux
+   wmic os get caption  # Windows
+   ```
+
+2. **Dependency versions:**
+   ```bash
+   pip list | grep -E "fastmcp|matlab|pydantic"
+   ```
+
+3. **Server logs (last 100 lines):**
+   ```bash
+   tail -100 ./logs/server.log > diagnostics_logs.txt
+   ```
+
+4. **Configuration (redact secrets):**
+   ```bash
+   cat config.yaml > diagnostics_config.yaml
+   ```
+
+5. **Reproduce with minimal code:**
+   ```matlab
+   % Minimal failing example
+   x = [1, 2, 3];
+   y = x + 1;  % Simple operation
+   ```
+
+### Test MATLAB Engine Directly
+
+```python
+import matlab.engine
+eng = matlab.engine.start_matlab()
+result = eng.eval("2+2", nargout=1)
+print(result)  # Should print 4.0
+eng.quit()
+```
+
+### Verify MCP Server Connectivity
 
 ```bash
-matlab-mcp --log-level debug
-```
+# Test stdio transport
+echo '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' | \
+  python -m matlab_mcp.server
 
-**Log levels (in order of detail):**
-- `error` — Only critical errors
-- `warning` — Warnings and errors
-- `info` — Status messages (default)
-- `debug` — Detailed diagnostic info
+# Test SSE transport
+curl http://localhost:8765/health
 
-**Log file location:** Check `./logs/server.log` or path in config
-
----
-
-## Collecting Diagnostic Information for Bug Reports
-
-If you encounter an issue not covered above, please gather this information before opening a GitHub issue:
-
-### 1. Server Configuration (without secrets)
-
-```bash
-# Export relevant config sections (remove API keys)
-cat config.yaml | grep -v "auth\|secret\|key\|password" > config_redacted.yaml
-```
-
-Attach: `config_redacted.yaml`
-
-### 2. System Information
-
-```bash
-# macOS
-system_profiler SPSoftwareDataType SPHardwareDataType
-
-# Linux
-uname -a
-free -h
-lsb_release -a
-
-# Windows PowerShell
-Get-ComputerInfo | Select-Object OSName, OSVersion
-Get-CimInstance -ClassName Win32_ComputerSystem | Select-Object TotalPhysicalMemory
-```
-
-Attach: Output from the above commands
-
-### 3. Python & MATLAB Versions
-
-```bash
-python --version
-python -c "import matlab.engine; print('MATLAB Engine API OK')"
-
-# macOS/Linux
-ls /usr/local/MATLAB/*/bin/matlab | tail -1
-
-# Windows
-dir "C:\Program Files\MATLAB" /B | tail -1
-```
-
-Attach: Version strings
-
-### 4. Server Log (Last 200 lines)
-
-```bash
-tail -200 ./logs/server.log > server_log_excerpt.txt
-```
-
-Attach: `server_log_excerpt.txt`
-
-### 5. Reproduction Steps
-
-Provide:
-- Exact MATLAB code that fails
-- Exact tool calls (with parameters)
-- Expected vs. actual behavior
-
-### 6. Complete Error Message
-
-```
-Include the full error traceback, not just first line
+# Test dashboard
+curl http://localhost:8766/metrics
 ```
 
 ---
 
 ## Still Stuck?
 
-If the above doesn't help:
-
-### Report Issues
-
-- **GitHub Issues:** https://github.com/HanSur94/matlab-mcp-python/issues
-  - Include diagnostic info from above
-  - Clearly state what you tried
-
-### Get Help
-
-- **Documentation:** Read related wiki pages:
-  - [Configuration Guide](Configuration.md) — All config options explained
-  - [MCP Tools Reference](MCP-Tools-Reference.md) — Tool parameters and examples
-  - [Security Guide](Security.md) — Blocklist and security options
-  - [Async Jobs Guide](Async-Jobs.md) — Long-running job details
-
-- **Community Channels:**
-  - MCP Community Discord: https://discord.gg/xxx (if available)
-  - Claude Community Forums: https://www.anthropic.com/community
-
-### Debug Flowchart
-
 ```mermaid
 graph TD
-    A["Issue Occurs"] --> B{What type of issue?}
-    B -->|Installation/Import| C["Check MATLAB Engine API installed<br/>python -c 'import matlab.engine'"]
-    B -->|Engine Won't Start| D["Verify MATLAB on PATH<br/>Increase engine_start_timeout<br/>Check system resources"]
-    B -->|Connection Error| E["Check server running<br/>Verify host/port config<br/>Check firewall"]
-    B -->|Code Execution| F["Check security blocklist<br/>Test code manually in MATLAB<br/>Add disp() for output"]
-    B -->|Performance| G["Check pool utilization<br/>Increase max_engines<br/>Check network latency"]
-    B -->|Plot/Visualization| H["Verify figure created<br/>Check plot type supported<br/>Enable debug logging"]
-    C --> I["Still Broken?<br/>Check logs<br/>Gather diagnostics"]
-    D --> I
-    E --> I
-    F --> I
-    G --> I
-    H --> I
-    I --> J["Open GitHub Issue<br/>with diagnostic info"]
+    A["Issue?"] -->|MATLAB won't start| B["Check Engine Installation"]
+    A -->|Code blocked| C["Check Security Config"]
+    A -->|Job times out| D["Check Execution Timeouts"]
+    A -->|Connection failed| E["Check Network/Transport"]
+    A -->|Other| F["Enable Debug Logging"]
+    
+    B --> G["Review logs"]
+    C --> G
+    D --> G
+    E --> G
+    F --> G
+    
+    G -->|Found error?| H["Search GitHub Issues"]
+    G -->|Still unclear?| I["File New Issue"]
+    
+    H --> J["Solved?"]
+    I --> J
+    
+    J -->|No| K["Ask in Community"]
+    K --> L["Provide Diagnostics"]
+    L --> M["Get Help"]
 ```
 
----
+### Resources
 
-## Common Workarounds
+- **GitHub Issues:** [github.com/HanSur94/matlab-mcp-server/issues](https://github.com/HanSur94/matlab-mcp-server/issues)
+- **Documentation:** See [Home.md](Home.md) for full wiki
+- **Configuration Reference:** [Configuration.md](Configuration.md)
+- **Architecture Details:** [Architecture.md](Architecture.md)
 
-| Problem | Quick Fix |
-|---------|-----------|
-| Slow startup | Increase `min_engines` to pre-warm |
-| Memory usage high | Reduce `max_engines`, enable `workspace_isolation` |
-| Agent timeout waiting for result | Increase `sync_timeout` (will auto-promote to async) |
-| Large output truncated | Increase `max_inline_text_length` or read file results |
-| Plot not interactive | Set `plotly_conversion: false`, accept static PNG |
-| Frequent "session not found" | Increase `session_timeout` |
+When filing a bug report, include:
+1. Minimal reproducible code
+2. Full error message and stack trace
+3. Output from diagnostic commands above
+4. MATLAB and Python versions
+5. Operating system
