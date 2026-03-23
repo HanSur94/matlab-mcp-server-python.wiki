@@ -1,197 +1,121 @@
 # Security
 
-The MATLAB MCP Server implements a multi-layered security architecture to safely expose MATLAB execution to AI agents while preventing unauthorized access and misuse.
-
-## Architecture Overview
-
-```mermaid
-graph TB
-    Client["AI Agent / Client"]
-    Auth["Authentication Layer<br/>(Reverse Proxy)"]
-    Server["MCP Server<br/>(SSE/stdio)"]
-    Validator["Security Validator<br/>(Blocklist Check)"]
-    Executor["Job Executor<br/>(Code Execution)"]
-    Pool["Engine Pool<br/>(Workspace Isolation)"]
-    MATLAB["MATLAB Engine"]
-    
-    Client -->|Request| Auth
-    Auth -->|Authenticated Session| Server
-    Server -->|Code + Session ID| Validator
-    Validator -->|Blocked?| Executor
-    Executor -->|Safe Code| Pool
-    Pool -->|Isolated Workspace| MATLAB
-    
-    style Auth fill:#ff9999
-    style Validator fill:#ffcc99
-    style Pool fill:#99ccff
-```
+The **matlab-mcp-server** includes multiple security layers to prevent misuse while keeping MATLAB accessible to AI agents. This page details authentication, authorization, input validation, secure configuration, and deployment best practices.
 
 ## Authentication & Authorization
 
-### Transport-Based Access Control
+### Transport-Level Authentication
 
-**stdio Transport** (Single User)
-- No authentication needed
-- Suitable for local development or trusted environments
-- Single fixed session per server instance
+The server supports two transport modes with different auth models:
 
-**SSE Transport** (Multi-User)
-- Requires reverse proxy with authentication
-- Each client connection receives a unique `session_id`
-- Session-isolated temporary directories and workspaces
-- Configure via `server.transport: "sse"` and `security.require_proxy_auth: true`
+#### Stdio Transport (Single User)
+- **Default mode** — suitable for local development and single-user deployments
+- **Authentication:** Handled by the process that spawns the server (e.g., Claude Desktop, local agent)
+- **No explicit auth in server** — the OS process boundary provides isolation
 
-### Proxy Authentication Setup
+#### SSE Transport (Multi-User)
+- **Stateful HTTP connection** — suitable for shared server deployments
+- **Authentication:** Must be provided by a **reverse proxy** (nginx, Caddy, Traefik, etc.)
+- **Server-side flag:** Set `security.require_proxy_auth: true` to acknowledge your auth setup
+- **Critical:** Do NOT expose the SSE port directly to the internet
 
-The server must be deployed **behind an authenticating reverse proxy** when using SSE:
+### Session Management
+
+Each connection (stdio or SSE) gets a **session ID** that isolates:
+- MATLAB workspace variables
+- Temporary files and job results
+- Job tracking and history
+
+Sessions are automatically cleaned up after `session_timeout` seconds of inactivity (default 1 hour) and can be explicitly destroyed via API.
 
 ```yaml
-security:
-  require_proxy_auth: true  # Acknowledges auth is in place
-
-server:
-  transport: "sse"
-  host: "127.0.0.1"         # Bind to localhost only
-  port: 8765                 # Never expose directly
-```
-
-**Recommended Proxy Configuration:**
-
-```nginx
-# Nginx example
-server {
-    listen 443 ssl http2;
-    server_name matlab.example.com;
-    
-    ssl_certificate /path/to/cert.pem;
-    ssl_certificate_key /path/to/key.pem;
-    
-    # Authentication (e.g., OAuth2, LDAP, Kerberos via auth module)
-    auth_request /auth;
-    
-    location / {
-        proxy_pass http://127.0.0.1:8765;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header X-User-ID $remote_user;
-        proxy_set_header X-Session-ID $session_id;
-    }
-}
-```
-
-**Security Warning:**
-
-The server logs a warning at startup if SSE is enabled without `require_proxy_auth: true`:
-
-```
-WARNING: SSE transport enabled without require_proxy_auth=true. 
-Ensure the server is behind an authenticating reverse proxy.
+sessions:
+  max_sessions: 50              # Limit concurrent sessions
+  session_timeout: 3600         # Expire after 1 hour idle
+  job_retention_seconds: 86400  # Keep job metadata for 24 hours
 ```
 
 ## Input Validation & Sanitization
 
-### Code-Level Validation
-
-```mermaid
-graph LR
-    Input["MATLAB Code<br/>Input"]
-    Strip["Strip Literals<br/>& Comments"]
-    Scan["Scan for<br/>Blocked Functions"]
-    SafeCode{"Safe?"}
-    Execute["Execute in<br/>Engine Pool"]
-    Reject["Reject with<br/>Error"]
-    
-    Input --> Strip
-    Strip --> Scan
-    Scan --> SafeCode
-    SafeCode -->|Yes| Execute
-    SafeCode -->|No| Reject
-    
-    style Reject fill:#ff9999
-    style Execute fill:#99ff99
-```
-
-**SecurityValidator** (`src/matlab_mcp/security/validator.py`):
-
-```python
-class SecurityValidator:
-    def check_code(self, code: str) -> None:
-        """Validate MATLAB code before execution.
-        
-        1. Strips string literals and comments
-        2. Scans for blocked function calls
-        3. Raises BlockedFunctionError if violation detected
-        """
-```
-
 ### Function Blocklist
 
-By default, these MATLAB functions are **blocked**:
+By default, these dangerous MATLAB functions are blocked:
 
-| Function | Risk | Example |
-|----------|------|---------|
-| `system()` | Execute arbitrary OS commands | `system('rm -rf /')` |
-| `unix()` | Execute Unix shell commands | `unix('cat /etc/passwd')` |
-| `dos()` | Execute Windows commands | `dos('del C:\System32')` |
-| `!` | Shell escape operator | `!curl http://evil.com` |
-| `eval()` | Execute arbitrary string as MATLAB code | `eval('load backdoor')` |
-| `feval()` | Call function by name string | `feval(user_input)` |
-| `evalc()` | Evaluate and capture output | `evalc(untrusted_code)` |
-| `evalin()` | Evaluate in specific workspace | `evalin('base', 'secret')` |
-| `assignin()` | Assign variable in caller workspace | `assignin('base', var, val)` |
-| `perl()` | Execute Perl scripts | `perl('system("id")')` |
-| `python()` | Execute Python scripts | `python('import os; os.system(...)')` |
+| Function | Risk | Blocked By |
+|----------|------|-----------|
+| `system()` | Execute arbitrary OS commands | Pattern matching |
+| `unix()` | Execute Unix commands | Pattern matching |
+| `dos()` | Execute DOS/Windows commands | Pattern matching |
+| `!` | Shell escape operator (e.g., `!ls`) | Line-start pattern |
+| `eval()` | Execute arbitrary string as code | Pattern matching |
+| `feval()` | Call function by name string | Pattern matching |
+| `evalc()` | Evaluate and capture output | Pattern matching |
+| `evalin()` | Evaluate in caller/base workspace | Pattern matching |
+| `assignin()` | Assign variable in caller/base workspace | Pattern matching |
+| `perl()` | Execute Perl scripts | Pattern matching |
+| `python()` | Execute Python scripts | Pattern matching |
 
-### Smart Scanning (String Literal Stripping)
+### Smart Code Scanning
 
-The validator strips **string literals** and **comments** before checking. This prevents false positives:
+The `SecurityValidator` uses **intelligent pattern matching** that strips string literals and comments before checking for blocked functions. This prevents false positives:
 
 ```matlab
-% SAFE — These will NOT trigger the blocklist:
-disp('The operating system is great')    % "system" in string literal
-msg = "Unix-based systems";              % "unix" in string
-% system('ls')                           % "system" in comment
-help_text = ['Type: system, Version: 1']; % "system" in char array
+% These are SAFE and will NOT trigger the blocklist:
+disp('The system is great')              % "system" inside a string
+msg = "unix-based systems";              % "unix" inside a string
+% This code uses system('ls')            % Entire comment is ignored
 
-% BLOCKED — These WILL be detected:
-system('whoami')                         % Actual function call
-y = eval(user_code)                      % Actual eval call
-feval(func_name, arg)                    % Actual feval call
+% These WILL be blocked:
+system('rm -rf /')                       % Actual system() call
+[status, output] = unix('ls /tmp');      % Actual unix() call
+!ls -la                                  % Shell escape at line start
 ```
+
+**Implementation details:**
+- Regex-based patterns with word boundaries (`\bsystem\b`)
+- String literal removal handles both `'single'` and `"double"` quotes
+- Comment stripping removes `%` to end of line
+- False-positive rate is extremely low for legitimate MATLAB code
 
 ### Filename Sanitization
 
-The `filename_sanitizer()` function prevents path traversal and unsafe filenames:
+File operations (upload, download, delete) are protected against path traversal attacks:
 
 ```python
-def sanitize_filename(filename: str) -> str:
-    """Allow only safe characters: [a-zA-Z0-9._-]"""
-    # Rejects: ../../, /etc/passwd, ..\..\, C:\, etc.
+# Allowed filenames:  data.csv, my_script.m, results_2024.xlsx
+# Blocked filenames:  ../etc/passwd, /etc/shadow, ../../secrets.txt
+# Reason: Contain path separators or '..' traversal patterns
 ```
 
-**Rejected Filenames:**
-- `../../etc/passwd` (path traversal)
-- `/etc/shadow` (absolute path)
-- `..\..\windows\system32` (Windows traversal)
-- `file|with&special<chars>` (unsafe characters)
+The validator:
+1. Rejects filenames with `/` or `\`
+2. Rejects filenames starting with `/`
+3. Rejects sequences like `..` or `./`
+4. Allows only alphanumeric, dots, underscores, and hyphens: `[a-zA-Z0-9._-]+`
+5. All file I/O is confined to the session's temp directory
 
-**Accepted Filenames:**
-- `data.csv`
-- `my_script.m`
-- `results-2024.txt`
-- `output_v2.0.mat`
-
-## Security Configuration
-
-### Default Configuration
+### Upload Size Limits
 
 ```yaml
 security:
-  # Enable/disable function blocklist
+  max_upload_size_mb: 100       # Default: 100 MB per file
+```
+
+Files exceeding this limit are rejected before writing to disk. This prevents:
+- Disk exhaustion attacks
+- Memory exhaustion during decoding
+- Extremely long processing times
+
+## Security-Related Configuration
+
+### Core Security Settings
+
+```yaml
+security:
+  # Block dangerous MATLAB functions (recommended: enabled)
   blocked_functions_enabled: true
   
-  # Default blocklist (can be customized)
+  # Customizable list of blocked functions
   blocked_functions:
     - "system"
     - "unix"
@@ -204,326 +128,416 @@ security:
     - "assignin"
     - "perl"
     - "python"
+    # Add custom entries as needed for your org
   
-  # Upload protection
+  # File upload size limit
   max_upload_size_mb: 100
   
-  # Proxy authentication flag (SSE only)
-  require_proxy_auth: false
+  # Multi-user deployment flag (SSE only)
+  require_proxy_auth: false  # Set to true when behind reverse proxy
 ```
 
-### Customizing the Blocklist
-
-Add or remove functions based on your use case:
+### Workspace Isolation
 
 ```yaml
-security:
-  blocked_functions_enabled: true
-  blocked_functions:
-    - "system"
-    - "unix"
-    - "dos"
-    - "!"
-    - "eval"
-    - "feval"
-    - "evalc"
-    - "evalin"
-    - "assignin"
-    - "perl"
-    - "python"
-    - "web"        # Add if you want to prevent web access
-    - "websave"    # Add if you want to prevent downloads
-    - "urlread"    # Add if you want to prevent HTTP requests
+execution:
+  # Automatically clear workspace between sessions
+  workspace_isolation: true
 ```
 
-### Disabling the Blocklist (Not Recommended)
-
-```yaml
-security:
-  blocked_functions_enabled: false  # DANGEROUS — allows all functions
-```
-
-## Workspace Isolation
-
-Each user session has its own isolated MATLAB workspace:
-
-```mermaid
-graph TB
-    Session1["Session 1<br/>(User A)"]
-    Session2["Session 2<br/>(User B)"]
-    Engine1["Engine 1<br/>Workspace A"]
-    Engine2["Engine 2<br/>Workspace B"]
-    
-    Session1 -->|x=10, y=20| Engine1
-    Session2 -->|x=99, y=88| Engine2
-    
-    Note["Variables do NOT<br/>leak between sessions"]
-    
-    style Session1 fill:#99ccff
-    style Session2 fill:#ffcc99
-    style Engine1 fill:#99ff99
-    style Engine2 fill:#ffff99
-```
-
-### Isolation Mechanism
-
-When `execution.workspace_isolation: true` (default), the server automatically clears the workspace between code executions:
+When enabled (default), the server runs these commands when a session starts:
 
 ```matlab
-clear all;           % Remove user variables
-clear global;        % Clear global variables
-clear functions;     % Clear loaded user functions
-fclose all;          % Close all file handles
-restoredefaultpath;  % Reset MATLAB search path
+clear all;
+clear global;
+clear functions;
+fclose all;
+restoredefaultpath;
 ```
 
-### Configuration
+This ensures:
+- Variables from previous sessions are erased
+- Function definitions don't persist across users
+- File handles are closed (preventing lock issues)
+- MATLAB path is reset to defaults
 
-```yaml
-execution:
-  workspace_isolation: true  # Recommended for multi-user
-  # OR
-  workspace_isolation: false # Single-user systems only
-```
+### Recommended Config Values
 
-## Session Management & Cleanup
-
-### Session Lifecycle
-
-```mermaid
-sequenceDiagram
-    participant Client
-    participant Server
-    participant SessionMgr
-    participant TempDir
-    
-    Client->>Server: Request with session_id
-    Server->>SessionMgr: get_or_create(session_id)
-    SessionMgr->>TempDir: Create ./temp/session_{id}/
-    TempDir-->>SessionMgr: temp_dir
-    SessionMgr-->>Server: session
-    Server->>Server: Execute code in temp_dir
-    Note over Server: Session idle for 60 min
-    Server->>SessionMgr: Cleanup(session_id)
-    SessionMgr->>TempDir: rm -rf temp/session_{id}/
-```
-
-### Configuration
-
-```yaml
-sessions:
-  max_sessions: 50              # Max concurrent sessions
-  session_timeout: 3600         # Idle timeout (seconds)
-  job_retention_seconds: 86400  # Keep job records for 24h
-
-execution:
-  temp_cleanup_on_disconnect: true  # Delete files on disconnect
-```
-
-### Cleanup Behavior
-
-- **Session expiration:** Sessions are marked inactive after `session_timeout` seconds of no activity
-- **Temp file deletion:** All files in `./temp/session_{id}/` are deleted when the session ends
-- **Job records:** Completed/failed job metadata is pruned after `job_retention_seconds`
-
-## Upload Protection
-
-### Size Limits
-
-```yaml
-security:
-  max_upload_size_mb: 100  # Default: 100 MB per file
-```
-
-Attempts to upload larger files return an error:
-
-```json
-{
-  "status": "error",
-  "error": {
-    "type": "ValidationError",
-    "message": "File size (250 MB) exceeds max_upload_size_mb (100 MB)"
-  }
-}
-```
-
-### Filename Sanitization
-
-Upload filenames are strictly validated before storing:
-
-```python
-# Tool: upload_data
-# Parameters: filename (string), content_base64 (string)
-
-# Sanitization rules:
-# 1. Reject path traversal: ../, ..\, /path, C:\path
-# 2. Allow only: [a-zA-Z0-9._-]
-# 3. Max length: 255 characters
-```
-
-**Examples:**
-
-```
-✓ data.csv
-✓ my_script.m
-✓ results_v2.0.xlsx
-✗ ../../etc/passwd     (path traversal)
-✗ /absolute/path.mat   (absolute path)
-✗ file|with&bad.txt    (special characters)
-```
-
-## Monitoring & Audit Logging
-
-When monitoring is enabled (`monitoring.enabled: true`), the server logs security events:
-
-```python
-collector.record_event("blocked_function", {
-    "function": "system",
-    "code_snippet": "system('whoami')",
-    "session_id": "s-abc123",
-    "timestamp": 1234567890
-})
-```
-
-**Query recent security violations:**
-
-```python
-# Use the error_log tool to see recent security events
-GET /api/error-log?hours=24&event_type=blocked_function
-```
-
-## Best Practices for Secure Deployment
-
-### Development (Single User, Local)
-
+#### Personal/Local Development
 ```yaml
 server:
-  transport: "stdio"           # Single user via stdio
-  log_level: "debug"           # Verbose logging
+  transport: "stdio"    # Safest default
 
 security:
   blocked_functions_enabled: true
-  require_proxy_auth: false    # Not needed for local
+  max_upload_size_mb: 100
 
 execution:
-  workspace_isolation: false   # Not needed for single user
+  workspace_isolation: true
+
+sessions:
+  max_sessions: 5
+  session_timeout: 3600
 ```
 
-### Team Server (Multi-User)
-
+#### Team Server (Behind Reverse Proxy)
 ```yaml
 server:
   transport: "sse"
-  host: "127.0.0.1"            # Only bind to localhost
-  port: 8765
+  host: "127.0.0.1"     # Bind to localhost only
 
 security:
   blocked_functions_enabled: true
-  require_proxy_auth: true     # REQUIRED for SSE
-  max_upload_size_mb: 500      # Increase for team use
-
-sessions:
-  max_sessions: 25             # Limit concurrent users
-  session_timeout: 7200        # 2 hours
+  require_proxy_auth: true  # You handle auth in proxy
+  max_upload_size_mb: 500
 
 execution:
-  workspace_isolation: true    # REQUIRED for multi-user
+  workspace_isolation: true
+
+sessions:
+  max_sessions: 50
+  session_timeout: 1800    # Shorter timeout for shared server
+
+monitoring:
+  enabled: true           # Track who does what
 ```
 
-**Reverse Proxy Configuration (nginx):**
-
-```nginx
-server {
-    listen 443 ssl http2;
-    server_name matlab.company.com;
-    
-    ssl_certificate /etc/letsencrypt/live/matlab.company.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/matlab.company.com/privkey.pem;
-    
-    # OAuth2 Proxy (or similar auth module)
-    auth_request /oauth2/auth;
-    error_page 401 =302 /oauth2/start;
-    
-    location / {
-        proxy_pass http://127.0.0.1:8765;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
-        proxy_set_header X-User-ID $remote_user;
-    }
-}
-```
-
-### Production (Enterprise)
-
+#### Production Deployment
 ```yaml
 server:
   transport: "sse"
   host: "127.0.0.1"
-  log_level: "warning"         # Less verbose for prod
+  port: 8765              # Use internal port only
 
 security:
   blocked_functions_enabled: true
-  # Review and customize blocklist for your applications
-  blocked_functions:
-    - "system"
-    - "unix"
-    - "dos"
-    - "!"
-    - "eval"
-    - "feval"
-    - "evalc"
-    - "evalin"
-    - "assignin"
-    - "perl"
-    - "python"
-  require_proxy_auth: true     # MUST be true
-  max_upload_size_mb: 1000
-
-sessions:
-  max_sessions: 100
-  session_timeout: 3600        # 1 hour
-  job_retention_seconds: 604800 # 7 days
+  require_proxy_auth: true
+  max_upload_size_mb: 250
 
 execution:
   workspace_isolation: true
-  temp_cleanup_on_disconnect: true
-  max_execution_time: 3600     # 1 hour max per job
+  max_execution_time: 300  # Shorter timeout
+
+sessions:
+  max_sessions: 100
+  session_timeout: 900     # 15 minutes
+  job_retention_seconds: 3600  # Keep results 1 hour only
 
 monitoring:
-  enabled: true                # Enable metrics & audit log
-  sample_interval: 5
-  retention_days: 30
+  enabled: true
+  retention_days: 30       # Audit trail
+```
+
+## Secure Deployment & Operation
+
+### Architecture Overview
+
+```mermaid
+graph TB
+    subgraph Agent["AI Agent (Claude, etc)"]
+        A["MCP Client"]
+    end
+    
+    subgraph Transport["Transport Layer"]
+        B["Stdio OR SSE"]
+    end
+    
+    subgraph Auth["Authentication"]
+        C["Process Boundary<br/>(Stdio) OR<br/>Reverse Proxy<br/>(SSE)"]
+    end
+    
+    subgraph Server["MATLAB MCP Server"]
+        D["Session Manager<br/>(Isolation)"]
+        E["Security Validator<br/>(Function Blocklist)"]
+        F["Job Executor"]
+    end
+    
+    subgraph Engine["MATLAB Engine"]
+        G["Workspace<br/>(Cleared per session)"]
+    end
+    
+    A -->|Stdio| B
+    A -->|SSE| B
+    B --> C
+    C --> D
+    D --> E
+    E --> F
+    F --> G
+    
+    style A fill:#e1f5ff
+    style C fill:#fff3e0
+    style D fill:#f3e5f5
+    style E fill:#fce4ec
+    style F fill:#e8f5e9
+    style G fill:#f1f8e9
+```
+
+### Stdio Transport (Development/Local)
+
+**Best for:** Single user, local development, testing
+
+```bash
+# Run server in local development
+matlab-mcp --config ./config.yaml
+
+# Connected to by Claude Desktop or local agent via stdio
+```
+
+**Security properties:**
+- OS process isolation (spawned process inherits parent's security context)
+- No network exposure
+- Session = process instance
+- Cleanup = process termination
+
+### SSE Transport (Multi-User Server)
+
+**Best for:** Shared deployments, team environments, CI/CD systems
+
+```mermaid
+graph LR
+    subgraph Clients["External Clients"]
+        C1["Agent 1"]
+        C2["Agent 2"]
+        C3["Agent N"]
+    end
+    
+    subgraph Proxy["Reverse Proxy Layer<br/>(Authentication + TLS)"]
+        P["nginx / Caddy / Traefik<br/>+ OAuth / SAML / Basic Auth"]
+    end
+    
+    subgraph Server["MATLAB MCP Server<br/>(Internal Network)"]
+        S["SSE Port 8765<br/>Localhost Only"]
+    end
+    
+    subgraph MATLAB["MATLAB Engines"]
+        E1["Engine 1<br/>(Session 1)"]
+        E2["Engine 2<br/>(Session 2)"]
+        E3["Engine N<br/>(Session N)"]
+    end
+    
+    C1 -->|HTTPS| P
+    C2 -->|HTTPS| P
+    C3 -->|HTTPS| P
+    P -->|HTTP<br/>127.0.0.1:8765| S
+    S --> E1
+    S --> E2
+    S --> E3
+    
+    style P fill:#fff3e0
+    style S fill:#e3f2fd
+    style MATLAB fill:#e8f5e9
+```
+
+**Setup checklist:**
+- [ ] Reverse proxy configured with authentication (OAuth, SAML, etc.)
+- [ ] MATLAB MCP server bound to `127.0.0.1:8765` (internal only)
+- [ ] TLS/HTTPS enforced on proxy
+- [ ] `require_proxy_auth: true` set in config
+- [ ] Firewall rules restrict port 8765 to proxy only
+- [ ] Monitoring enabled for audit trail
+
+**Example nginx config:**
+```nginx
+server {
+    listen 443 ssl;
+    server_name matlab-server.example.com;
+    
+    ssl_certificate /etc/ssl/certs/cert.pem;
+    ssl_certificate_key /etc/ssl/private/key.pem;
+    
+    # Add your auth module here (oauth2_proxy, etc.)
+    auth_request /oauth2/auth;
+    
+    location / {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        
+        # SSE requires special headers
+        proxy_buffering off;
+        proxy_cache off;
+    }
+}
+```
+
+### Docker Deployment
+
+```yaml
+# docker-compose.yml example with security hardening
+version: "3"
+services:
+  matlab-mcp:
+    image: matlab-mcp-server:latest
+    container_name: matlab-mcp
+    
+    # Security: non-root user
+    user: "1000:1000"
+    
+    # Read-only root filesystem
+    read_only: true
+    
+    # Limited capabilities
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    
+    # Internal network only
+    networks:
+      - internal
+    
+    # Volume mounts
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./custom_tools.yaml:/app/custom_tools.yaml:ro
+      - matlab_temp:/app/temp
+      - matlab_results:/app/results
+      - matlab_monitoring:/app/monitoring
+    
+    # Env-based overrides (no hardcoded secrets!)
+    environment:
+      - MATLAB_MCP_LOG_LEVEL=info
+      - MATLAB_MCP_SECURITY_BLOCKED_FUNCTIONS_ENABLED=true
+    
+    # Resource limits
+    deploy:
+      resources:
+        limits:
+          cpus: "4"
+          memory: 8G
+        reservations:
+          cpus: "2"
+          memory: 4G
+
+  # Reverse proxy (not exposed to internet)
+  reverse-proxy:
+    image: nginx:latest
+    networks:
+      - internal
+    ports:
+      - "8443:443"  # External HTTPS only
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+
+networks:
+  internal:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-internal
+
+volumes:
+  matlab_temp:
+  matlab_results:
+  matlab_monitoring:
+```
+
+### Logging & Monitoring
+
+```yaml
+monitoring:
+  enabled: true
+  sample_interval: 10          # Collect metrics every 10 seconds
+  retention_days: 30           # Keep 30 days of history
+  db_path: ./monitoring/metrics.db
   dashboard_enabled: true
 ```
 
-**Deployment Checklist:**
+**Events captured:**
+- Job completion / failure
+- Session creation / destruction
+- Blocked function attempts (security violations)
+- Engine scale-up / scale-down events
+- Health check failures
+- Execution duration and memory usage
 
-- [ ] Server runs behind reverse proxy with TLS 1.3+
-- [ ] Proxy enforces authentication (OAuth2, SAML, Kerberos, etc.)
-- [ ] `require_proxy_auth: true` in config
-- [ ] Blocklist reviewed for your MATLAB code patterns
-- [ ] Monitoring enabled with secure log storage
-- [ ] Regular backups of metrics database
-- [ ] Firewall rules restrict access to localhost only
-- [ ] Log aggregation configured (Splunk, ELK, Datadog, etc.)
+Use the dashboard (`http://localhost:8766/dashboard`) to monitor:
+- Pool utilization and engine count
+- Job throughput and error rates
+- Execution time percentiles (avg, p95)
+- System metrics (memory, CPU)
+- Event log with severity filtering
+
+### Regular Security Reviews
+
+1. **Check blocked function list** — Are there new dangerous functions to add?
+2. **Review logs** — Look for patterns of blocked attempts or unusual behavior
+3. **Update MATLAB** — Keep MATLAB Engine API updated with security patches
+4. **Audit custom tools** — Do custom MATLAB functions need additional restrictions?
+5. **Rotate proxy credentials** — If using API keys or OAuth secrets
 
 ## Reporting Security Vulnerabilities
 
-If you discover a security vulnerability, please report it responsibly:
+### Security Issues
 
-1. **Do NOT open a public GitHub issue**
-2. **Email:** [security contact or link to SECURITY.md]
-3. **Include:**
+If you discover a security vulnerability in the MATLAB MCP server:
+
+1. **Do NOT open a public GitHub issue** — This could enable exploitation
+2. **Email the maintainer** — Use the contact information in the repository
+3. **Include details:**
    - Description of the vulnerability
    - Steps to reproduce
    - Potential impact
-   - Suggested fix (if any)
+   - Suggested fix (if you have one)
 
-We will acknowledge receipt within 24 hours and work toward a fix within 14 days.
+### Expected Response
 
-## References
+- Acknowledgment within 48 hours
+- Triage and severity assessment within 1 week
+- Timeline for patch release (critical: within 2 weeks)
+- Credit in release notes (optional)
 
-- [OWASP Code Injection](https://owasp.org/www-community/Code_Injection)
-- [CWE-95: Improper Neutralization of Directives in Dynamically Evaluated Code](https://cwe.mitre.org/data/definitions/95.html)
-- [MATLAB Security Considerations](https://www.mathworks.com/help/matlab/ref/eval.html)
+### Known Limitations
+
+The following are **NOT** considered security vulnerabilities:
+
+- Users can disable the blocklist entirely (`blocked_functions_enabled: false`) — this is intentional for advanced use cases
+- SSE transport without a reverse proxy — this is a misconfiguration, not a bug
+- MATLAB code that exhausts memory or CPU — this is a resource limit issue (set `max_execution_time`)
+- Custom MATLAB functions that execute dangerous operations — users are responsible for vetting custom tools
+
+## Best Practices Summary
+
+```mermaid
+graph TD
+    A["Security Best Practices"]
+    
+    B["Authentication"]
+    C["Input Validation"]
+    D["Configuration"]
+    E["Operations"]
+    
+    A --> B
+    A --> C
+    A --> D
+    A --> E
+    
+    B --> B1["Use reverse proxy<br/>for multi-user"]
+    B --> B2["Enable TLS/HTTPS<br/>in production"]
+    B --> B3["Bind to localhost<br/>on SSE"]
+    
+    C --> C1["Keep blocklist enabled<br/>by default"]
+    C --> C2["Customize blocklist<br/>for your org"]
+    C --> C3["Monitor blocked<br/>attempts in logs"]
+    
+    D --> D1["Set workspace_isolation=true"]
+    D --> D2["Limit upload size<br/>appropriately"]
+    D --> D3["Set short timeouts<br/>in production"]
+    
+    E --> E1["Enable monitoring<br/>and logging"]
+    E --> E2["Review logs regularly"]
+    E --> E3["Update MATLAB<br/>and dependencies"]
+    E --> E4["Test before deploying<br/>to production"]
+    
+    style B fill:#e3f2fd
+    style C fill:#f3e5f5
+    style D fill:#fff3e0
+    style E fill:#e8f5e9
+```
+
+| Scenario | Key Actions |
+|----------|------------|
+| **Local Development** | Use stdio transport, default config |
+| **Team Server** | SSE + reverse proxy + auth, enable monitoring |
+| **Production** | All of team + TLS, short timeouts, audit logs, incident response plan |

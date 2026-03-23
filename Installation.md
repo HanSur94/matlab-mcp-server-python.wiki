@@ -1,48 +1,138 @@
 # Installation
 
+The MATLAB MCP Server supports multiple installation methods to fit your workflow and platform.
+
 ## Prerequisites
 
 - **Python 3.10+** (3.12 recommended for best performance)
-- **MATLAB R2022b+** installed locally
-- **MATLAB Engine API for Python** — included with MATLAB, requires separate installation
+- **MATLAB R2022b+** (tested up to R2024b)
+- **MATLAB Engine API for Python** — included with MATLAB, requires separate Python installation
 
-### System Requirements
+### Platform Notes
 
-| Platform | MATLAB Versions | Notes |
-|----------|-----------------|-------|
-| macOS | R2022b–R2024b | Max 4 concurrent engines recommended (known stability limits) |
-| Windows | R2022b–R2024b | Tested on Windows 10/11 with Python 3.10, 3.11, 3.12 |
-| Linux | R2022b–R2024b | Requires MATLAB license server or local installation |
+- **macOS:** Works on Intel and Apple Silicon; max 4 concurrent engines recommended due to known stability limits
+- **Windows:** Fully supported; batch installer available for one-click setup
+- **Linux:** Supported if MATLAB is installed; SSE transport recommended for production deployments
 
 ## Installation Methods
 
-### Method 1: pip Install (Recommended)
+### Method 1: PyPI (Recommended)
 
-#### Step 1: Install MATLAB Engine API for Python
+Install the latest release from Python Package Index:
 
-The MATLAB Engine API must be installed into your Python environment first.
+```bash
+pip install matlab-mcp-python
+```
 
-**macOS:**
+**Minimal install** (core functionality only):
+```bash
+pip install matlab-mcp-python
+```
+
+**With monitoring dashboard:**
+```bash
+pip install "matlab-mcp-python[monitoring]"
+```
+
+**Development install** (includes testing & monitoring):
+```bash
+pip install "matlab-mcp-python[dev]"
+```
+
+### Method 2: Install from Source
+
+Clone the repository and install in editable mode:
+
+```bash
+git clone https://github.com/HanSur94/matlab-mcp-server-python.git
+cd matlab-mcp-server-python
+
+# Minimal install
+pip install -e .
+
+# With monitoring
+pip install -e ".[monitoring]"
+
+# Development (includes all extras + test dependencies)
+pip install -e ".[dev]"
+```
+
+Build the distribution wheel:
+
+```bash
+pip install build
+python -m build
+# Wheel available in dist/matlab_mcp_python-*.whl
+```
+
+### Method 3: Docker
+
+Build and run the containerized server:
+
+```bash
+# Build the image
+docker build -t matlab-mcp:latest .
+
+# Run the container
+docker run -p 8765:8765 -p 8766:8766 \
+  --mount type=bind,source=/path/to/MATLAB,target=/opt/matlab,readonly \
+  -e MATLAB_MCP_POOL_MATLAB_ROOT=/opt/matlab \
+  matlab-mcp
+
+# Or use docker-compose (edit docker-compose.yml for your MATLAB path)
+docker compose up -d
+```
+
+**Important:** The Docker image requires you to mount your MATLAB installation. See [docker-compose.yml](../docker-compose.yml) for configuration examples.
+
+### Method 4: Windows Batch Installer (No Admin Required)
+
+For Windows users, run the one-click installer:
+
+```cmd
+install.bat
+```
+
+This script:
+- Detects Python 3.10+ installation
+- Auto-discovers MATLAB R2022b+ in standard locations
+- Creates a virtual environment in `.\venv`
+- Installs the server and MATLAB Engine API from bundled wheels
+- Creates a Start Menu shortcut for easy launching
+
+**Prerequisites:** Python 3.10+ in your `%PATH%` and MATLAB installed in a standard location (Program Files, Program Files (x86), or custom registry path).
+
+## Step-by-Step Setup
+
+### 1. Install MATLAB Engine API for Python
+
+The MATLAB Engine API must be installed into your Python environment:
+
+#### macOS
+
 ```bash
 cd /Applications/MATLAB_R2024a.app/extern/engines/python
 pip install .
 ```
 
-**Windows (Command Prompt):**
+> Adjust the version number (e.g., `R2023b`, `R2024b`) to match your MATLAB installation.
+
+#### Windows (PowerShell or Command Prompt)
+
 ```cmd
 cd "C:\Program Files\MATLAB\R2024a\extern\engines\python"
 pip install .
 ```
 
-**Linux:**
+#### Linux
+
 ```bash
-cd /path/to/matlab/R2024a/extern/engines/python
+cd /opt/matlab/R2024a/extern/engines/python
 pip install .
 ```
 
-> Adjust the path for your MATLAB version (e.g., `R2023b`, `R2024a`).
+#### Verify Installation
 
-**Verify the installation:**
 ```python
 import matlab.engine
 eng = matlab.engine.start_matlab()
@@ -51,504 +141,246 @@ print(result)  # Should print 4.0
 eng.quit()
 ```
 
-#### Step 2: Install the MCP Server
+If this succeeds, the MATLAB Engine API is correctly installed.
+
+### 2. Install the MCP Server
+
+Choose your preferred installation method from **Installation Methods** above.
+
+### 3. Verify the Installation
+
+Test that the server can start and load all components:
 
 ```bash
-pip install matlab-mcp-python
-```
+# Test startup (stdio mode)
+matlab-mcp --help
 
-**With optional dependencies:**
-```bash
-# Install with monitoring dashboard and metrics
-pip install "matlab-mcp-python[monitoring]"
+# Should output help text with available options
 
-# Install with development tools (testing, linting)
-pip install "matlab-mcp-python[dev]"
-
-# Install with everything
-pip install "matlab-mcp-python[dev,monitoring]"
-```
-
-#### Step 3: Verify Installation
-
-```bash
+# Try a dry run (stdio, no actual MATLAB needed for help)
 matlab-mcp --version
 ```
 
-Expected output: `matlab-mcp-server version 1.4.1`
-
----
-
-### Method 2: Install from Source
-
-#### Clone the Repository
+Or test with a live engine:
 
 ```bash
-git clone https://github.com/HanSur94/matlab-mcp-server-python.git
-cd matlab-mcp-server-python
+# Create a test script
+cat > test_mcp.py << 'EOF'
+import sys
+sys.path.insert(0, '.')
+from matlab_mcp.server import create_server
+
+# This will start the server in stdio mode
+# Press Ctrl+C to stop
+if __name__ == '__main__':
+    server = create_server()
+    print("Server created successfully!", file=sys.stderr)
+EOF
+
+python test_mcp.py
 ```
 
-#### Install MATLAB Engine API (same as Method 1, Step 1)
+### 4. Create a Configuration File (Optional)
 
-#### Install the Server in Development Mode
+For custom settings, create a `config.yaml`:
 
-```bash
-# Minimal install (no monitoring or dev tools)
-pip install -e .
+```yaml
+server:
+  transport: stdio
+  log_level: info
 
-# With monitoring dashboard
-pip install -e ".[monitoring]"
+pool:
+  min_engines: 1
+  max_engines: 4
 
-# With dev dependencies (pytest, ruff, etc.)
-pip install -e ".[dev]"
+execution:
+  sync_timeout: 30
+  temp_dir: ./temp
 
-# All extras
-pip install -e ".[dev,monitoring]"
+security:
+  blocked_functions_enabled: true
+  max_upload_size_mb: 100
+
+output:
+  plotly_conversion: true
+  max_inline_text_length: 50000
 ```
 
-#### Verify Installation
+See [Configuration Guide](Configuration.md) for all available settings.
+
+### 5. Run the Server
+
+#### Single-User (stdio transport)
+
+For local development or single-agent use:
 
 ```bash
-# Run tests to verify everything works
-pytest
-
-# Check linting
-ruff check src/
-
-# Start the server
 matlab-mcp
 ```
 
----
-
-### Method 3: Windows Installer (No pip Required)
-
-A standalone Windows installer (`install.bat`) is provided for environments without pip or Python installed.
-
-#### Requirements
-- Windows 10/11
-- MATLAB R2022b+ installed and in system PATH
-- Administrator access **not required**
-
-#### Installation Steps
-
-1. **Download** `install.bat` from the repository
-
-2. **Run the installer:**
-   ```cmd
-   install.bat
-   ```
-
-3. **Follow the prompts:**
-   - The script auto-detects Python 3.10+ or prompts you to install it
-   - Auto-detects MATLAB installation or asks for the MATLAB root directory
-   - Creates a virtual environment in `matlab-mcp-env/`
-   - Installs all dependencies from bundled wheels (fully offline)
-
-4. **Activate the virtual environment:**
-   ```cmd
-   matlab-mcp-env\Scripts\activate
-   ```
-
-5. **Verify installation:**
-   ```cmd
-   matlab-mcp --version
-   ```
-
-#### Troubleshooting the Windows Installer
-
-**"Python 3.10+ not found":**
-- Install Python from [python.org](https://python.org)
-- Ensure you check "Add Python to PATH" during installation
-
-**"MATLAB not found":**
-- Ensure MATLAB is in your system PATH: `matlab -version`
-- Or manually specify the MATLAB root when prompted
-
-**Wheels download fails:**
-- The installer has a fallback to pip: if wheels are unavailable, it will use pip instead
-- Ensure you have internet access or use the offline wheels bundle
-
----
-
-### Method 4: Docker
-
-#### Option A: Docker with docker-compose
-
-1. **Edit `docker-compose.yml`** to mount your MATLAB installation:
-   ```yaml
-   volumes:
-     - /path/to/MATLAB:/opt/matlab:ro
-   ```
-
-2. **Build and run:**
-   ```bash
-   docker compose up
-   ```
-
-3. **Verify:**
-   ```bash
-   curl http://localhost:8765/health
-   curl http://localhost:8766/health  # Dashboard
-   ```
-
-#### Option B: Manual Docker Build
-
-1. **Build the image:**
-   ```bash
-   docker build -t matlab-mcp .
-   ```
-
-2. **Run the container:**
-   ```bash
-   docker run -p 8765:8765 -p 8766:8766 \
-     -v /path/to/MATLAB:/opt/matlab:ro \
-     -e MATLAB_MCP_POOL_MATLAB_ROOT=/opt/matlab \
-     matlab-mcp
-   ```
-
-**Important:** The Docker image does **not** include MATLAB. You must mount your local MATLAB installation. The image only includes Python and the MCP server code.
-
-#### Docker Compose Configuration
-
-```yaml
-version: '3.8'
-services:
-  matlab-mcp:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    ports:
-      - "8765:8765"  # MCP/SSE transport
-      - "8766:8766"  # Dashboard
-    volumes:
-      - ./config.yaml:/app/config.yaml
-      - /path/to/MATLAB:/opt/matlab:ro
-      - ./results:/app/results
-      - ./monitoring:/app/monitoring
-    environment:
-      MATLAB_MCP_POOL_MATLAB_ROOT: /opt/matlab
-      MATLAB_MCP_SERVER_TRANSPORT: sse
-      MATLAB_MCP_POOL_MIN_ENGINES: 2
-      MATLAB_MCP_POOL_MAX_ENGINES: 8
-```
-
----
-
-## Virtual Environment Setup (Recommended)
+Or with a custom config:
 
 ```bash
-# Create virtual environment
-python3.10 -m venv .venv
-
-# Activate (macOS/Linux)
-source .venv/bin/activate
-
-# Activate (Windows)
-.venv\Scripts\activate
-
-# Install MATLAB Engine API
-cd /Applications/MATLAB_R2024a.app/extern/engines/python
-pip install .
-
-# Install the MCP server
-cd /path/to/matlab-mcp-server-python
-pip install -e ".[dev,monitoring]"
-
-# Verify
-pytest
-matlab-mcp --help
+matlab-mcp --config my_config.yaml
 ```
 
----
+#### Multi-User (SSE transport)
 
-## Configuration
+For production or multi-agent deployments:
 
-### Quick Start
-
-**Minimal config (stdio mode, single user):**
 ```bash
-matlab-mcp  # Uses defaults
+matlab-mcp --transport sse --port 8765
 ```
 
-**Multi-user config (SSE mode):**
-```bash
-matlab-mcp --transport sse --config config_multiuser.yaml
-```
+The server will listen on `http://0.0.0.0:8765/sse` by default.
 
-**Full config with all options:**
-```bash
-matlab-mcp --config config.yaml --log-level debug
-```
-
-See [Configuration Guide](./Configuration.md) for all settings.
-
----
+> **Security:** Always run SSE behind a reverse proxy (nginx, Caddy, Traefik) with authentication enabled. See [Security](Security.md) for details.
 
 ## Connect to AI Agents
 
 ### Claude Desktop
 
-Add to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows):
+1. Open your Claude Desktop config file:
+   - **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
+   - **Windows:** `%APPDATA%\Claude\claude_desktop_config.json`
+
+2. Add the MATLAB MCP server:
 
 ```json
 {
   "mcpServers": {
     "matlab": {
-      "command": "matlab-mcp"
+      "command": "matlab-mcp",
+      "args": ["--config", "/path/to/config.yaml"]
     }
   }
 }
 ```
 
-Then restart Claude.
+3. Restart Claude Desktop
 
-### Cursor
+### Claude Code (CLI)
 
-Add to `.cursor/mcp.json`:
+```bash
+claude mcp add matlab -- matlab-mcp --config /path/to/config.yaml
+```
+
+### Cursor Editor
+
+Create or edit `.cursor/mcp.json`:
 
 ```json
 {
   "mcpServers": {
     "matlab": {
-      "command": "matlab-mcp"
+      "command": "matlab-mcp",
+      "args": []
     }
   }
 }
 ```
 
-### Claude Code
+### SSE Transport (Network Access)
+
+For remote AI agents or multi-user setups:
 
 ```bash
-claude mcp add matlab -- matlab-mcp
-```
-
-### Multi-User (SSE Mode)
-
-Start the server with SSE transport:
-```bash
+# Start the server with SSE transport
 matlab-mcp --transport sse
+
+# Connect via: http://<server-ip>:8765/sse
 ```
 
-Configure your client to connect to: `http://localhost:8765/sse`
+Configure your reverse proxy to forward requests to `http://localhost:8765/sse` with authentication.
 
----
+## Virtual Environment Setup
 
-## Verification
-
-### 1. Check Python & MATLAB Engine
-
-```python
-import sys
-print(f"Python {sys.version}")
-
-import matlab.engine
-print("MATLAB Engine API installed ✓")
-
-eng = matlab.engine.start_matlab()
-print(f"MATLAB version: {eng.version(nargout=1)}")
-eng.quit()
-```
-
-### 2. Test the MCP Server
+Recommended for development and isolated deployments:
 
 ```bash
-# Start server (stdio mode)
-matlab-mcp &
-SERVER_PID=$!
+# Create virtual environment
+python -m venv .venv
 
-# Give it a moment to start
-sleep 2
+# Activate it
+source .venv/bin/activate          # macOS/Linux
+# or
+.venv\Scripts\activate             # Windows PowerShell
+# or
+.venv\Scripts\activate.bat         # Windows Command Prompt
 
-# Kill server
-kill $SERVER_PID
+# Install MATLAB Engine API into the venv
+cd /Applications/MATLAB_R2024a.app/extern/engines/python
+pip install .
+
+# Install the MCP server
+cd /path/to/matlab-mcp-server-python
+pip install -e ".[dev]"
+
+# Verify
+matlab-mcp --version
 ```
-
-### 3. Run the Test Suite
-
-```bash
-pytest -v --cov=src/matlab_mcp tests/
-```
-
-Expected: All tests pass with >90% coverage.
-
-### 4. Health Check (SSE Mode)
-
-```bash
-# Terminal 1: Start server in SSE mode
-matlab-mcp --transport sse &
-
-# Terminal 2: Check health endpoint
-curl http://localhost:8765/health
-
-# Check metrics
-curl http://localhost:8766/metrics
-
-# Open dashboard
-open http://localhost:8766/dashboard
-```
-
-Expected response (health endpoint):
-```json
-{
-  "status": "healthy",
-  "uptime_seconds": 12.34,
-  "engines": {"total": 2, "available": 2, "busy": 0},
-  "jobs": {"active": 0, "completed": 0, "failed": 0},
-  "sessions": {"active": 1}
-}
-```
-
----
 
 ## Architecture Overview
 
 ```mermaid
 graph TB
-    Client["AI Agent<br/>(Claude, Cursor, etc.)"]
-    Transport["Transport Layer<br/>(stdio / SSE)"]
-    Server["MCP Server<br/>(FastMCP)"]
-    Pool["Engine Pool Manager<br/>(2-10 engines)"]
-    Executor["Job Executor<br/>(sync/async)"]
-    Engine["MATLAB Engines<br/>(matlab.engine)"]
-    Monitor["Monitoring<br/>(metrics, dashboard)"]
+    AI["AI Agent<br/>(Claude, Cursor, etc.)"]
+    Transport["MCP Transport<br/>(stdio or SSE)"]
+    Server["FastMCP Server<br/>(matlab-mcp)"]
+    Pool["Engine Pool Manager<br/>(elastic scaling)"]
+    Engines["MATLAB Engines<br/>(2-N instances)"]
+    Jobs["Job Tracker<br/>(async management)"]
+    Sessions["Session Manager<br/>(workspace isolation)"]
+    Config["Configuration<br/>(YAML + env vars)"]
     
-    Client -->|MCP Messages| Transport
-    Transport --> Server
+    AI <-->|MCP Protocol| Transport
+    Transport <--> Server
     Server --> Pool
-    Server --> Executor
-    Pool --> Engine
-    Executor --> Engine
-    Server --> Monitor
-    Pool -.->|Pool Status| Monitor
-    Executor -.->|Job Events| Monitor
-    Monitor -->|HTTP| Client
-    
-    style Client fill:#e1f5ff
-    style Server fill:#fff3e0
-    style Pool fill:#f3e5f5
-    style Engine fill:#e8f5e9
-    style Monitor fill:#fce4ec
+    Server --> Jobs
+    Server --> Sessions
+    Server --> Config
+    Pool --> Engines
+    Jobs --> Engines
+    Sessions --> Engines
 ```
 
----
+## Installation Verification Checklist
 
-## Troubleshooting Installation
+- [ ] Python 3.10+ installed: `python --version`
+- [ ] MATLAB Engine API working: `python -c "import matlab.engine; print('OK')"`
+- [ ] MCP server installed: `matlab-mcp --version`
+- [ ] Configuration created (if using custom settings)
+- [ ] Server starts without errors: `matlab-mcp` (press Ctrl+C to stop)
+- [ ] AI agent can connect and discover tools
+- [ ] Test execution: run a simple MATLAB command via the agent
 
-### MATLAB Engine API Not Found
+### Troubleshooting Installation
 
-```bash
-# Verify MATLAB is installed
-matlab -version
+**"matlab.engine not found"**
+- Ensure MATLAB is installed: `ls /Applications/MATLAB_R2024a.app` (macOS) or check Program Files (Windows)
+- Install the Engine API: navigate to `extern/engines/python` in your MATLAB installation and run `pip install .`
 
-# Re-install Engine API
-cd /Applications/MATLAB_R2024a.app/extern/engines/python
-pip install --force-reinstall .
+**"python: command not found"**
+- Ensure Python 3.10+ is in your `PATH`
+- On Windows, run the Python installer and check "Add Python to PATH"
 
-# Check installation
-python -c "import matlab.engine; print('✓ MATLAB Engine API OK')"
-```
+**"cannot start MATLAB engine"**
+- Verify MATLAB installation: `matlab -h` should work from terminal
+- Check log output: `matlab-mcp --log-level debug`
 
-### Python Version Mismatch
+**"ModuleNotFoundError: No module named 'fastmcp'"**
+- Reinstall dependencies: `pip install --upgrade -e ".[dev]"`
 
-The MATLAB Engine API must be installed with the **same Python version** that will run the MCP server.
+**"Port 8765 already in use" (SSE mode)**
+- Use a different port: `matlab-mcp --transport sse --port 8766`
+- Or kill the existing process: `lsof -i :8765` (macOS/Linux) or `netstat -ano | findstr :8765` (Windows)
 
-```bash
-# Check your Python version
-python --version
-
-# Check MATLAB Engine API compatibility
-python -c "import matlab.engine; import sys; print(f'Python {sys.version_info.major}.{sys.version_info.minor}')"
-```
-
-### "No module named 'matlab'"
-
-1. Ensure MATLAB Engine API is installed in your active Python environment
-2. If using a virtual environment, re-install the Engine API into that venv
-3. Check `pip list | grep matlab`
-
-### macOS: "matlab.engine not found"
-
-On macOS, you may need to use `python3` explicitly:
-
-```bash
-python3 --version  # Should be 3.10+
-cd /Applications/MATLAB_R2024a.app/extern/engines/python
-python3 -m pip install .
-```
-
-### Windows: "MATLAB not in PATH"
-
-Add MATLAB to your system PATH:
-
-1. Open **Environment Variables** (Windows key + "environment")
-2. Add: `C:\Program Files\MATLAB\R2024a\bin` to PATH
-3. Restart Command Prompt
-
-Verify:
-```cmd
-matlab -version
-```
-
-### Engine Startup Timeout
-
-If engines take >120 seconds to start:
-
-1. Check MATLAB startup time: `matlab -r "quit"` (should complete in <30s)
-2. Increase timeout in config:
-   ```yaml
-   pool:
-     engine_start_timeout: 180  # 3 minutes
-   ```
-
-### Docker: "MATLAB not found in container"
-
-Ensure your MATLAB installation is mounted:
-
-```bash
-# Verify MATLAB is accessible inside container
-docker run -v /path/to/MATLAB:/opt/matlab:ro matlab-mcp \
-  bash -c "ls -la /opt/matlab/bin/matlab"
-```
-
----
+See [Troubleshooting](Troubleshooting.md) for more issues and solutions.
 
 ## Next Steps
 
-1. **Read the [Configuration Guide](./Configuration.md)** to customize settings
-2. **Check [Examples](./Examples.md)** for common MATLAB tasks
-3. **Review [Security](./Security.md)** for production deployments
-4. **See [MCP Tools Reference](./MCP-Tools-Reference.md)** for available tools
-
----
-
-## Data Flow Diagram: Installation & Startup
-
-```mermaid
-sequenceDiagram
-    participant User
-    participant Installer
-    participant Python
-    participant MatlabEngine
-    participant Pool
-    participant Dashboard
-    
-    User->>Installer: Run install command
-    Installer->>Python: Check version >= 3.10
-    Python-->>Installer: OK (3.10+)
-    Installer->>MatlabEngine: Verify installed
-    MatlabEngine-->>Installer: OK
-    Installer->>Pool: Create EnginePoolManager
-    Pool->>MatlabEngine: Start min_engines (e.g., 2)
-    MatlabEngine-->>Pool: Engines ready
-    Installer->>Dashboard: Initialize (if enabled)
-    Dashboard-->>Installer: Ready on :8766
-    Installer-->>User: ✓ Server running on :8765
-    
-    User->>Python: Connect client
-    Python->>Pool: Acquire engine
-    Pool-->>Python: Engine allocated
-    Python->>MatlabEngine: Execute code
-    MatlabEngine-->>Python: Result
-    Python-->>User: Return to agent
-```
+- **[Configuration Guide](Configuration.md)** — Customize server behavior, engine pooling, security, output formatting
+- **[Examples](Examples.md)** — Run ready-to-use MATLAB examples
+- **[Custom Tools](Custom-Tools.md)** — Register your own MATLAB functions as MCP tools
+- **[Security](Security.md)** — Multi-layered security architecture and best practices
+- **[Architecture](Architecture.md)** — Understand how the server works under the hood
