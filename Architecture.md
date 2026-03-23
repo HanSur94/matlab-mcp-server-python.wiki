@@ -4,309 +4,414 @@
 
 ```mermaid
 graph TB
-    Agent["AI Agent<br/>(Claude, Cursor, Copilot)"]
+    Agent["AI Agent<br/>(Claude, Cursor, etc.)"]
     
-    Agent -->|MCP Protocol<br/>stdio or SSE| Server["MCP Server<br/>(FastMCP)"]
+    subgraph MCP["MCP Server<br/>(FastMCP)"]
+        Tools["20 Built-in Tools<br/>+ Custom Tools"]
+        SessionMgr["Session Manager"]
+        Security["Security Validator"]
+        Formatter["Result Formatter"]
+    end
     
-    Server -->|Register Tools| Tools["20 Built-in Tools<br/>+ Custom Tools"]
-    Server -->|Route Requests| Executor["Job Executor<br/>(Sync/Async Hybrid)"]
-    Server -->|Track Sessions| Sessions["Session Manager<br/>(Per-user Isolation)"]
-    Server -->|Validate Code| Security["Security Validator<br/>(Blocklist, Sanitize)"]
-    Server -->|Format Results| Formatter["Result Formatter<br/>(Text, Plotly, Images)"]
+    subgraph Exec["Execution Layer"]
+        JobExec["Job Executor<br/>(Sync/Async)"]
+        JobTracker["Job Tracker"]
+        Plotly["Plotly Converter<br/>+ Thumbnails"]
+    end
     
-    Executor -->|Acquire/Release| Pool["Engine Pool Manager<br/>(Elastic Scaling)"]
-    Pool -->|Start/Stop/Execute| Engines["MATLAB Engines<br/>(2020b+)"]
+    subgraph Pool["Engine Pool"]
+        PoolMgr["Pool Manager<br/>(Elastic Scaling)"]
+        Engine1["Engine 1"]
+        Engine2["Engine 2"]
+        EngineN["Engine N"]
+    end
     
-    Executor -->|Track Jobs| Tracker["Job Tracker<br/>(Metadata Store)"]
+    Monitor["Monitoring<br/>(Metrics, Health)"]
     
-    Server -->|Optional| Monitor["Monitoring Stack<br/>(Collector, Store, Dashboard)"]
+    Agent -->|MCP Protocol| MCP
     
-    Engines -->|Figure Props| PlotlyConvert["Plotly Converter<br/>(Style Mapping, WebGL)"]
-    PlotlyConvert -->|JSON + PNG| Formatter
+    MCP -->|Route Calls| Exec
+    MCP -->|Security| Security
+    MCP -->|Sessions| SessionMgr
+    MCP -->|Format Results| Formatter
+    
+    Exec -->|Create/Track| JobTracker
+    Exec -->|Acquire/Release| Pool
+    Exec -->|Convert Figures| Plotly
+    
+    Pool -->|Manage| PoolMgr
+    PoolMgr -->|Distribute| Engine1
+    PoolMgr -->|Distribute| Engine2
+    PoolMgr -->|Distribute| EngineN
+    
+    PoolMgr -->|Health Check| Monitor
+    JobExec -->|Metrics| Monitor
+    SessionMgr -->|Events| Monitor
 ```
 
 ## Major Components
 
 ### MCP Server (`server.py`)
 
-The entry point orchestrating all subsystems:
+The main FastMCP server entry point that orchestrates all subsystems:
 
-- **Tool Registration:** Exposes 20 built-in tools + dynamic custom tools from YAML
-- **Lifecycle Management:** Server startup (pool init, monitoring setup), graceful shutdown, job draining
-- **Request Routing:** Delegates tool calls to implementation modules
-- **Background Tasks:** Health checks, session cleanup, metrics collection
-- **Transport Support:** stdio (single session) and SSE (multi-session with HTTP)
+- **Tool Registration:** Registers 20 built-in tools across 7 categories (Code Execution, Job Management, Discovery, File Operations, Admin, File Reading, Monitoring) plus any custom tools from `custom_tools.yaml`
+- **Lifecycle Management:** Handles startup, shutdown, and graceful drain (waits for pending jobs before exit)
+- **Session Context:** Extracts session IDs from requests and routes to appropriate handler implementations
+- **Background Tasks:** Runs periodic health checks and idle session cleanup
+- **Transport Support:** Routes to stdio or SSE transport backends
+
+**Key Exports:**
+- `MatlabMCPServer` — state object holding pool, executor, tracker, sessions, security, monitoring
+- `create_server()` — factory function assembling and configuring FastMCP
+- `main()` — CLI entry point with argument parsing
 
 ### Engine Pool Manager (`pool/manager.py`)
 
-Manages an elastic pool of MATLAB engine instances:
+Elastically scales MATLAB engines based on demand:
 
-- **Elastic Scaling:** Starts with `min_engines` (default 2), scales up to `max_engines` (default 8) under load
-- **Proactive Warmup:** When pool utilization exceeds `proactive_warmup_threshold` (80%), starts a new engine preemptively
-- **Idle Scale-Down:** Engines idle longer than `scale_down_idle_timeout` (15 minutes) are stopped, down to `min_engines`
-- **Health Checks:** Periodic `1+1` eval every 30 seconds to verify engines are responsive; unhealthy engines replaced
-- **Work Queue:** Async queue for requests when all engines are busy; configurable max queue depth
-- **Workspace Reset:** Optional `clear all` between sessions for isolation
+- **Elastic Scaling:** Maintains `min_engines` to `max_engines` (default 2–10)
+- **Proactive Warmup:** When utilization exceeds `proactive_warmup_threshold` (80%), starts a new engine before queue builds
+- **Scale-Down:** Stops idle engines beyond `min_engines` after `scale_down_idle_timeout` (15 minutes)
+- **Health Checks:** Periodically pings engines with trivial eval (`1+1`). Replaces dead engines
+- **Queue Management:** Async queue with `queue_max_size` limit; requests block if all engines busy and queue full
+
+**Key Methods:**
+- `acquire()` — async get an engine (waits if needed)
+- `release(engine)` — return engine to pool
+- `get_status()` — pool metrics (total, available, busy, max)
 
 ### Engine Wrapper (`pool/engine.py`)
 
-Wraps a single `matlab.engine` instance with lifecycle and state management:
+Wraps a single `matlab.engine` instance with lifecycle states:
 
-- **States:** STOPPED, STARTING, IDLE, BUSY (tracked via `EngineState` enum)
-- **Lifecycle:** `start()` applies config (paths, startup commands), `stop()` calls `quit()`
-- **Execution:** Sync eval or background eval with `concurrent.futures.Future` wrapping
-- **Health:** `health_check()` runs a trivial eval; `is_alive` property
-- **Workspace:** Optional reset to clear variables between sessions
+- **States:** `STOPPED` → `STARTING` → `IDLE` ↔ `BUSY`
+- **Lazy Startup:** Engine only starts on first use (imports `matlab.engine` dynamically)
+- **Workspace Setup:** Applies default paths and startup commands (e.g., `format long`)
+- **Workspace Reset:** Optionally clears all variables, paths, and closes files between sessions
+- **Health Check:** `is_alive` property checks if engine is responsive
+
+**Key Methods:**
+- `start()` / `stop()` — lifecycle
+- `execute(code, background=False)` — run code (returns result or Future)
+- `mark_busy()` / `mark_idle()` — state transitions
+- `reset_workspace()` — isolation
 
 ### Job Executor (`jobs/executor.py`)
 
-Orchestrates the full lifecycle of MATLAB code execution with hybrid sync/async model:
+Orchestrates hybrid sync/async code execution:
 
-1. **Security Check:** Scans code for blocked functions (handled by `SecurityValidator`)
-2. **Job Creation:** Registers job in tracker with initial PENDING state
-3. **Context Injection:** Adds `__mcp_job_id__` and `__mcp_temp_dir__` to workspace
-4. **Synchronous Execution:** Runs code, waits up to `sync_timeout` (default 30 seconds)
-5. **Async Promotion:** If timeout exceeded, promotes to background execution, returns `job_id`
-6. **Result Capture:** Serializes workspace variables, stdout/stderr, execution time, figures
-7. **Monitoring Events:** Emits events for metrics collection
+1. **Create Job:** Tracker records job metadata (session, code, timestamps)
+2. **Acquire Engine:** Gets engine from pool (waits if needed)
+3. **Inject Context:** Sets `__mcp_job_id__` and `__mcp_temp_dir__` in workspace
+4. **Execute Background:** Starts code execution with `background=True` to capture stdout/stderr
+5. **Sync Timeout Logic:**
+   - If completes in `sync_timeout` (default 30s) → return result inline with status `"completed"`
+   - If times out → promote to async background task, return `job_id` with status `"pending"`
+6. **Async Monitoring:** Background task waits for completion, stores result, releases engine
+
+**Key Methods:**
+- `execute(session_id, code, temp_dir)` — main entry point
 
 ### Job Tracker (`jobs/tracker.py`)
 
 Thread-safe in-memory registry of all jobs:
 
-- **CRUD:** Create, get, list jobs filtered by session
-- **Lifecycle States:** PENDING → RUNNING → COMPLETED/FAILED/CANCELLED
-- **Metadata:** Job ID, session ID, code, engine assignment, timestamps, elapsed time
-- **Pruning:** Periodic cleanup removes jobs older than `job_retention_seconds` (default 86400 = 24h)
+- **Create:** `create_job(session_id, code)` → generates unique ID, initial PENDING status
+- **Get:** `get_job(job_id)` → retrieve by ID
+- **List:** `list_jobs(session_id=None)` → filter by session
+- **Prune:** Automatically removes terminal jobs older than `job_retention_seconds` (default 24 hours)
 
 ### Session Manager (`session/manager.py`)
 
-Per-user session isolation for multi-user (SSE) deployments:
+Per-user session isolation:
 
-- **Session Creation:** Each session gets unique ID and temp directory
-- **Default Session:** stdio transport uses a singleton "default" session
-- **Timeout:** Sessions expire after `session_timeout` (default 3600s); cleanup on access
-- **Limits:** Enforces `max_sessions` (default 10) per server
-- **Workspace Isolation:** Optional `clear all` between sessions
+- **Session Creation:** Each user gets a unique temp directory (`.../temp/sess-xxx/`)
+- **Workspace Isolation:** Optionally runs `clear all` and `restoredefaultpath` between sessions
+- **Expiration:** Sessions idle longer than `session_timeout` (default 1 hour) are destroyed
+- **Limits:** Enforces `max_sessions` (default 50)
+- **Default Session:** stdio transport uses a single persistent "default" session
+
+**Key Methods:**
+- `create_session()` → Session object with ID and temp dir
+- `get_session(session_id)` → retrieve
+- `destroy_session(session_id)` → cleanup temp files
+- `touch(session_id)` → reset idle timer
 
 ### Security Validator (`security/validator.py`)
 
-Pre-execution security hardening:
+Pre-execution security checks:
 
-- **Function Blocklist:** Detects dangerous patterns: `system()`, `unix()`, `dos()`, `!` (shell escape), `eval()`, `feval()`, `evalc()`, `evalin()`, `assignin()`, `perl()`, `python()`
-- **Smart Scanning:** Strips string literals (`'...'` and `"..."`) and comments before regex matching to avoid false positives
-- **Filename Sanitization:** Validates upload filenames to prevent path traversal (`../../../etc/passwd`)
-- **Size Limits:** Enforces `max_upload_size_mb` (default 100MB)
-- **Customizable:** Blocklist and enabled/disabled modes configurable via YAML
+- **Function Blocklist:** Detects calls to dangerous functions (`system`, `unix`, `dos`, `!`, `eval`, `feval`, `evalc`, `evalin`, `assignin`, `perl`, `python`). Smart scanning strips string literals and comments first to avoid false positives
+- **Configurable:** Entire blocklist can be disabled or customized per `security.blocked_functions`
+- **Filename Sanitization:** Prevents path traversal (`../../etc/passwd` rejected) and invalid characters
+- **Upload Limits:** Enforces `max_upload_size_mb` (default 100MB)
+
+**Key Methods:**
+- `check_code(code)` → raises `BlockedFunctionError` if unsafe
+- `sanitize_filename(name)` → safe filename or error dict
 
 ### Result Formatter (`output/formatter.py`)
 
-Structures tool responses for MCP protocol:
+Structures tool responses into MCP-compatible dicts:
 
-- **Text Formatting:** Truncates output exceeding `max_output_chars` (default 50000), saves overflow to file
-- **Variable Display:** Summarizes workspace variables with type/shape info, hides large arrays for brevity
-- **Error Handling:** Builds error response dicts with exception messages and stack traces
-- **Delegates:** Hands off to Plotly converter and thumbnail generator for rich media
+- **Text Output:** Truncates to `max_inline_text_length` (default 50KB), saves excess to file
+- **Variable Formatting:** Summarizes workspace variables (type, size, preview)
+- **JSON Serialization:** Converts numpy arrays and similar objects to JSON-safe forms
+- **Large Results:** Flags results larger than `large_result_threshold` (default 10KB) for handling
+
+**Key Methods:**
+- `format_result(job, execution_result, temp_dir)` → success dict
+- `format_error(job, error_type, message)` → error dict
 
 ### Plotly Converter (`output/plotly_convert.py`, `output/plotly_style_mapper.py`)
 
 Converts MATLAB figures to interactive Plotly JSON:
 
-1. **MATLAB-side** (`mcp_extract_props.m`): Extracts raw figure structure (axes, traces, styling, limits, labels)
-2. **Python-side:** Maps MATLAB line styles, marker symbols, colormaps, fonts to Plotly equivalents
-3. **WebGL Optimization:** Automatically uses WebGL for line/scatter traces with >10,000 points
-4. **Output:** Plotly JSON + static PNG thumbnail + optional base64-encoded image
-5. **Subplot Support:** Handles single axes, rectangular grids, and tiled layouts with domain splitting
+**MATLAB Side (`mcp_extract_props.m`):**
+- Extracts raw figure properties: axes, line/scatter/bar/histogram/surface plots
+- Detects layout type (single, multi-row/column subplots, tiledlayout)
+- Exports properties JSON to temp file
 
-### Monitoring Stack (Optional)
+**Python Side:**
+- `plotly_style_mapper.py` — maps MATLAB styles to Plotly: line styles, marker types, colormaps, fonts, colors, axis ranges
+- `plotly_convert.py` — loads JSON, validates schema, builds Plotly JSON
+- **WebGL Support:** Automatically uses `scattergl` / `bar` with WebGL for datasets >10,000 points
+- **Static Images:** Generates PNG/JPG at configurable DPI for non-interactive display
+- **Thumbnails:** Resizes to 400px width for preview
 
-When `monitoring.enabled: true`:
+### Monitoring (`monitoring/collector.py`, `monitoring/store.py`, `monitoring/health.py`, `monitoring/dashboard.py`)
 
-- **MetricsCollector** (`monitoring/collector.py`): Aggregates counters (jobs, sessions, errors), execution time ring buffer (p95), pool/system metrics
-- **MetricsStore** (`monitoring/store.py`): Async SQLite database for time-series metrics and structured events
-- **Health Evaluator** (`monitoring/health.py`): Classifies server health (healthy/degraded/unhealthy) based on utilization, error rate, capacity
-- **HTTP Dashboard** (`monitoring/dashboard.py`, `static/`): Starlette sub-app serving `/health`, `/metrics`, `/dashboard` with real-time Plotly charts
+Real-time system metrics and health evaluation:
 
-## Data Flow Diagrams
+- **MetricsCollector:** Gathers counters (jobs, errors, executions) and execution time statistics in memory
+- **MetricsStore:** Async SQLite backend for persistent time-series data (metrics snapshots, events)
+- **Health Evaluator:** Assesses system health ("healthy", "degraded", "unhealthy") based on pool utilization, error rates, capacity
+- **Dashboard:** Starlette sub-application serving `/health`, `/metrics`, and interactive web dashboard with Plotly charts
 
-### Synchronous Code Execution
+**Key Endpoints:**
+- `/health` → JSON health status (HTTP 200/503)
+- `/metrics` → metrics snapshot
+- `/dashboard` → HTML dashboard with real-time charts
+- `/dashboard/api/*` → JSON API for chart data
+
+---
+
+## Data Flow
+
+### Synchronous Execution (< 30s)
 
 ```mermaid
 sequenceDiagram
     participant Agent
-    participant Server
-    participant Pool
-    participant Engine
-    participant Tracker
-    participant Executor
-    
+    participant Server as MCP Server
+    participant Security as Security
+    participant Pool as Engine Pool
+    participant Engine as MATLAB Engine
+    participant Tracker as Job Tracker
+    participant Formatter as Formatter
+
     Agent->>Server: execute_code("x = magic(3)")
-    Server->>Executor: execute(session_id, code)
-    
-    Executor->>Tracker: create_job()
-    Tracker-->>Executor: job_id
-    
-    Executor->>Pool: acquire_engine()
-    Pool-->>Executor: engine
-    Executor->>Engine: workspace["__mcp_job_id__"] = job_id
-    Executor->>Engine: eval(code, timeout=30s)
-    Engine-->>Executor: result
-    
-    Executor->>Tracker: mark_completed(result)
-    Executor->>Pool: release_engine()
-    
-    Executor-->>Server: {status: "completed", output: "...", time: 0.23}
-    Server-->>Agent: MCP response
+    Server->>Security: check_code(code)
+    Security-->>Server: OK
+    Server->>Tracker: create_job(session, code)
+    Tracker-->>Server: Job {id, status=PENDING}
+    Server->>Pool: acquire()
+    Pool-->>Server: Engine (waits if busy)
+    Server->>Engine: workspace.__mcp_job_id__ = job_id
+    Server->>Engine: eval(code, background=True)
+    Engine-->>Server: Future (completes in 2s)
+    Server->>Tracker: mark_completed(job)
+    Server->>Formatter: format_result(job)
+    Formatter-->>Server: {status: "completed", output: "ans = ..."}
+    Server->>Pool: release(Engine)
+    Server-->>Agent: result JSON
 ```
 
-### Async Job Promotion
+### Asynchronous Promotion (> 30s)
 
 ```mermaid
 sequenceDiagram
     participant Agent
-    participant Server
-    participant Executor
-    participant Pool
-    participant Engine
-    participant Tracker
-    
+    participant Server as MCP Server
+    participant Pool as Engine Pool
+    participant Engine as MATLAB Engine
+    participant Tracker as Job Tracker
+
     Agent->>Server: execute_code("long_simulation()")
-    Server->>Executor: execute(session_id, code)
+    Server->>Tracker: create_job(session, code)
+    Server->>Pool: acquire()
+    Server->>Engine: eval(code, background=True)
+    Engine-->>Server: Future
+    Note over Server: Wait 30s timeout...
+    Server-->>Agent: {status: "pending", job_id: "abc123"}
     
-    Executor->>Tracker: create_job()
-    Executor->>Pool: acquire_engine()
-    Executor->>Engine: eval(code, background=True)
-    Engine-->>Executor: Future (running)
+    par Background Monitoring
+        Server->>Engine: Poll future.result() (blocks)
+        Engine-->>Server: Result (after 120s total)
+    end
     
-    Note over Executor: Timeout (30s) exceeded
-    
-    Executor->>Tracker: mark_running(job)
-    Executor->>Pool: release_engine()
-    Executor-->>Server: {status: "running", job_id: "abc123"}
-    Server-->>Agent: MCP response
-    
-    Note over Engine: Code continues in background
-    
-    rect rgb(200, 200, 200)
     Agent->>Server: get_job_status("abc123")
-    Server->>Tracker: get_job("abc123")
-    Tracker-->>Server: {status: "running", progress: 45%}
-    Server-->>Agent: {progress: 45%, elapsed: 120s}
-    end
+    Server->>Tracker: get_job(abc123)
+    Tracker-->>Server: Job {status: RUNNING, ...}
+    Server-->>Agent: {status: "running", progress: 45%}
     
-    rect rgb(200, 200, 200)
+    Note over Server: Background job completes
+    Server->>Tracker: mark_completed(job)
+    Server->>Pool: release(Engine)
+    
     Agent->>Server: get_job_result("abc123")
-    Server->>Executor: fetch_result("abc123")
-    Executor->>Engine: result
-    Engine-->>Executor: workspace snapshot
-    Executor-->>Server: full result
-    Server-->>Agent: {status: "completed", output: "...", ...}
-    end
+    Server->>Tracker: get_job(abc123)
+    Tracker-->>Server: Job {status: COMPLETED, result: {...}}
+    Server-->>Agent: {status: "completed", output: "..."}
 ```
 
-### Multi-User SSE Flow
+### File Upload & Reading
 
 ```mermaid
-sequenceDiagram
-    participant Agent1
-    participant Agent2
-    participant Server
-    participant SessionMgr
-    participant Pool
+graph LR
+    Agent["Agent"]
+    Upload["upload_data"]
+    SessionMgr["Session Manager"]
+    TempDir["Temp Directory<br/>(sess-xxx/)"]
+    ReadFile["read_data/<br/>read_image"]
     
-    Agent1->>Server: POST /mcp with session_id="user1"
-    Server->>SessionMgr: get_session("user1")
-    SessionMgr-->>Server: Session(temp_dir="/tmp/user1_abc123")
-    
-    Agent2->>Server: POST /mcp with session_id="user2"
-    Server->>SessionMgr: get_session("user2")
-    SessionMgr-->>Server: Session(temp_dir="/tmp/user2_def456")
-    
-    Agent1->>Server: execute_code("x = 1", session_id="user1")
-    Agent2->>Server: execute_code("y = 2", session_id="user2")
-    
-    Server->>Pool: acquire_engine()
-    Pool-->>Server: engine1
-    
-    Server->>Pool: acquire_engine()
-    Pool-->>Server: engine2
-    
-    Note over Server: Both run in parallel<br/>in separate engines
+    Agent -->|base64 file| Upload
+    Upload -->|sanitize filename| SessionMgr
+    SessionMgr -->|save to| TempDir
+    Agent -->|read filename| ReadFile
+    ReadFile -->|load from| TempDir
+    ReadFile -->|encode/render| Agent
 ```
 
-## Design Decisions & Trade-offs
+### Figure Conversion Pipeline
 
-### 1. Sync-First with Async Fallback
+```mermaid
+graph LR
+    Code["MATLAB Code<br/>(plot, scatter, etc.)"]
+    MatlabHelper["mcp_extract_props.m"]
+    JSONFile["Figure JSON<br/>(temp dir)"]
+    StyleMapper["plotly_style_mapper.py"]
+    PlotlyJSON["Plotly JSON"]
+    StaticImage["PNG/JPG Image<br/>(via kaleido)"]
+    Thumbnail["Thumbnail<br/>(400px)"]
+    Result["MCP Response"]
+    
+    Code -->|figure created| MatlabHelper
+    MatlabHelper -->|save properties| JSONFile
+    JSONFile -->|load & convert| StyleMapper
+    StyleMapper -->|MATLAB→Plotly| PlotlyJSON
+    PlotlyJSON -->|render| StaticImage
+    StaticImage -->|shrink| Thumbnail
+    PlotlyJSON -->|include in| Result
+    StaticImage -->|include in| Result
+    Thumbnail -->|include in| Result
+```
 
-**Decision:** Execute code synchronously by default; promote to async on timeout.
+---
 
-**Rationale:**
-- **Simplicity:** Most code completes fast (< 5s); sync results are simpler for agents
-- **Responsiveness:** No polling overhead for typical queries
-- **Async Support:** Long-running code (Monte Carlo, large matrix ops) still supported via promotion
+## Key Design Decisions & Trade-offs
 
-**Trade-off:** Timeout must be tuned per deployment. Too short → unnecessary promotion; too long → slow response to agents.
+### 1. **Hybrid Sync/Async Execution**
 
-### 2. Elastic Pool with Proactive Warmup
-
-**Decision:** Scale engines on-demand up to `max_engines`, with proactive startup at 80% utilization.
-
-**Rationale:**
-- **Resource Efficiency:** Don't pre-allocate 10 engines if only 2 are needed
-- **Responsiveness:** Proactive warmup avoids startup latency when load spikes
-- **Stability:** Idle scale-down prevents resource bloat over long runs
-
-**Trade-off:** Adds complexity (pool state machine); startup latency for first request in a cold pool (~2-3s).
-
-### 3. Per-Session Temp Directories
-
-**Decision:** Each session gets a unique temp directory; files isolated across sessions.
-
-**Rationale:**
-- **Multi-User Safety:** Prevents agent A from reading agent B's uploaded files
-- **Cleanup:** Temp dirs deleted on session timeout; no manual cleanup needed
-
-**Trade-off:** Requires session management in SSE mode; stdio mode is simpler (single "default" session).
-
-### 4. Plotly Over MATLAB Native Figures
-
-**Decision:** Convert MATLAB figures to Plotly JSON for agent-side rendering.
+**Decision:** Auto-promote to async if code exceeds `sync_timeout` (default 30s)
 
 **Rationale:**
-- **Interactivity:** Agents can zoom/pan/hover; better for exploration
-- **Portability:** No need to render/PNG on server; JSON is lightweight
-- **WebGL:** Automatic acceleration for large datasets (10k+ points)
+- Agents expect quick responses (< 30s ideal for low-latency interaction)
+- Long-running simulations must not block the agent
+- Auto-promotion means agents don't need to pre-declare job type
 
-**Trade-off:** Some MATLAB figure features (custom uicontrols, special objects) don't convert cleanly. Fallback to PNG.
+**Trade-off:**
+- Agent must poll `get_job_status()` for long jobs (not ideal for fire-and-forget)
+- Sync timeout adds latency for jobs that barely exceed threshold
 
-### 5. Configuration-Driven Security
+### 2. **In-Memory Job Tracker**
 
-**Decision:** Blocklist configurable in YAML; can be customized or disabled.
-
-**Rationale:**
-- **Flexibility:** Different deployments have different risk tolerances
-- **Auditable:** Blocklist visible in config; easy to review what's blocked
-
-**Trade-off:** Operators must actively decide on security posture; no "safe by default."
-
-### 6. Optional Monitoring with SQLite Backend
-
-**Decision:** Metrics are optional; when enabled, stored in async SQLite.
+**Decision:** Jobs stored in dict with automatic pruning of old terminal jobs
 
 **Rationale:**
-- **Zero Overhead:** If disabled, no background threads or I/O
-- **Low Footprint:** SQLite requires no external service (Prometheus, InfluxDB)
-- **Async:** Database writes don't block execution threads
+- Fast lookups (no DB query for `get_job_status`)
+- Sufficient for typical session durations (1–24 hours)
+- Reduces deployment complexity (no external DB needed)
 
-**Trade-off:** SQLite scales to ~1000s of metrics/sec; high-volume deployments may need external time-series DB.
+**Trade-off:**
+- Jobs lost on server restart (acceptable for MCP use case)
+- Memory grows unbounded without pruning (mitigated by `job_retention_seconds`)
 
-## Languages & Technology Stack
+### 3. **Session-Based Workspace Isolation**
 
-- **Python 3.10+:** Core server, async I/O with `asyncio`, FastMCP framework
-- **MATLAB 2020b+:** Code execution via `matlab.engine` Python API
-- **JavaScript:** Client-side dashboard with Plotly charting
-- **MATLAB Helper Scripts:** `mcp_extract_props.m` for figure conversion, `mcp_checkcode.m` for linting, `mcp_progress.m` for progress reporting
-- **SQLite (Optional):** Metrics storage when monitoring enabled
-- **FastMCP:** MCP protocol abstraction (stdio/SSE)
-- **Starlette (Optional):** HTTP sub-app for monitoring dashboard
-- **Pydantic:** Configuration validation and serialization
+**Decision:** Each user session gets a separate temp directory; workspace cleared on demand
+
+**Rationale:**
+- Prevents accidental data leakage between users
+- Allows agents to make assumptions about clean state
+- Fits MCP's session-per-request model
+
+**Trade-off:**
+- Repeated `clear all` adds per-request overhead (~100ms)
+- Disabling isolation may improve performance but requires trust
+
+### 4. **Elastic Engine Pool**
+
+**Decision:** Dynamic scaling min → max with proactive warmup and idle scale-down
+
+**Rationale:**
+- Handles bursty agent traffic without pre-allocating many engines
+- MATLAB engines are expensive (memory, startup time ~2–5s)
+- Proactive warmup prevents cold starts during traffic spikes
+
+**Trade-off:**
+- Pool manager adds complexity
+- Scale-up latency: new engines take time to start
+- Scale-down may kill engines needed again moments later
+
+### 5. **Separate Monitoring Subsystem**
+
+**Decision:** Optional metrics collection + dashboard, disabled by default
+
+**Rationale:**
+- Monitoring adds overhead (SQLite writes, sampling)
+- Not all deployments need it (stdio personal use)
+- Keeps core execution path lean
+
+**Trade-off:**
+- Metrics lag real-time (sampled every 10s by default)
+- Dashboard adds HTTP service complexity
+
+### 6. **Smart Security Scanning**
+
+**Decision:** Strip string literals and comments before checking for blocked functions
+
+**Rationale:**
+- Reduces false positives (e.g., `"system() is a function"` should be allowed)
+- Users can document/reason about code without triggering blocks
+
+**Trade-off:**
+- Regex-based stripping is not foolproof (e.g., clever string escapes)
+- Adds overhead to every `check_code()` call
+
+### 7. **Plotly Conversion with WebGL**
+
+**Decision:** Auto-switch to WebGL for datasets > 10,000 points
+
+**Rationale:**
+- WebGL rendering keeps browser responsive for large scatter/bar plots
+- Automatic detection avoids user configuration
+
+**Trade-off:**
+- WebGL visual quality slightly different than SVG (anti-aliasing, color precision)
+- Adds complexity to style mapper
+
+---
+
+## Configuration Impact on Architecture
+
+| Setting | Impact |
+|---------|--------|
+| `pool.min_engines` / `max_engines` | Affects resource usage and queueing behavior |
+| `execution.sync_timeout` | Changes when async promotion happens |
+| `execution.workspace_isolation` | Tradeoff between isolation and performance |
+| `security.blocked_functions` | Security vs. functionality |
+| `output.plotly_conversion` | Disabling saves MATLAB helper overhead |
+| `monitoring.enabled` | Enables metrics collection & dashboard |
+| `server.transport` | stdio (single agent) vs. SSE (multi-agent) |
