@@ -1,131 +1,140 @@
 # Security
 
-The MATLAB MCP Server includes multiple security layers to authenticate users, prevent code injection, isolate workspaces, and protect system resources while keeping MATLAB accessible to AI agents.
+The MATLAB MCP server implements multi-layered security controls to enable safe code execution while protecting against misuse. This page covers authentication, authorization, code validation, and operational hardening.
 
 ```mermaid
 graph TB
-    Agent["AI Agent<br/>(Claude Code, Cursor, etc)"]
-    
-    subgraph Transport["HTTP Transport Layer"]
-        Auth["Bearer Token<br/>Authentication"]
-        CORS["CORS Headers<br/>(Origins, Methods)"]
+    subgraph "Client Layer"
+        Agent["AI Agent<br/>(Claude, Codex, Cursor)"]
+        HTTP["HTTP/SSE Request<br/>with Bearer Token"]
     end
     
-    subgraph FastMCP["FastMCP Server"]
-        MCP["MCP Protocol<br/>Message Handler"]
+    subgraph "Authentication Layer"
+        Auth["BearerAuthMiddleware<br/>(Starlette ASGI)"]
+        AuthDB["Token Validation<br/>(MATLAB_MCP_AUTH_TOKEN)"]
     end
     
-    subgraph Security["Security Validation"]
-        Validator["Code Validator<br/>(Blocked Functions,<br/>String/Comment Stripping)"]
-        Sanitizer["Filename<br/>Sanitizer<br/>(Path Traversal<br/>Prevention)"]
-        HITL["Human-in-the-Loop<br/>Approval Gates<br/>(Optional)"]
+    subgraph "Session & Authorization"
+        Session["Session Manager<br/>(Workspace Isolation)"]
+        Scope["Tool Scope Check<br/>(execute vs admin)"]
     end
     
-    subgraph Isolation["Workspace & Session Isolation"]
-        Sessions["Session Manager<br/>(Per-User Workspaces)"]
-        WorkspaceReset["Workspace Reset<br/>(clear all, fclose, etc)"]
+    subgraph "Code Security Layer"
+        Validator["SecurityValidator<br/>(MATLAB Code Analysis)"]
+        Blocklist["Blocked Functions<br/>(system, unix, eval, ...)"]
+        StringStrip["String Literal Stripping<br/>(Avoid False Positives)"]
     end
     
-    MATLAB["MATLAB Engine<br/>(Execution)"]
+    subgraph "Execution & Output"
+        Executor["JobExecutor<br/>(Sandboxed Execution)"]
+        Output["Result Formatting<br/>(No Code Leakage)"]
+    end
     
-    Agent -->|Bearer Token| Auth
-    Auth -->|Valid Request| CORS
-    CORS -->|MCP Message| MCP
-    MCP -->|Tool Invocation| Validator
-    Validator -->|Code OK| HITL
-    HITL -->|Approved| Sessions
-    Sessions -->|Session ID| WorkspaceReset
-    WorkspaceReset -->|Clean Env| MATLAB
+    subgraph "Infrastructure"
+        Cleanup["Session Cleanup<br/>(Temp Dir Removal)"]
+        Audit["Audit Logging<br/>(Events & Metrics)"]
+    end
     
-    MCP -->|File Operation| Sanitizer
-    Sanitizer -->|Path Safe| Sessions
-    
-    Auth -->|Invalid Token| Reject["401 Unauthorized<br/>WWW-Authenticate: Bearer"]
-    Validator -->|Blocked Function| Reject
-    Sanitizer -->|Path Traversal| Reject
-    HITL -->|Denied| Reject
-    
-    style Auth fill:#2563eb,color:#fff
-    style Reject fill:#dc2626,color:#fff
-    style Validator fill:#7c3aed,color:#fff
-    style HITL fill:#f59e0b,color:#000
+    Agent -->|Plain HTTP| HTTP
+    HTTP -->|401 if missing/invalid| Auth
+    Auth --> AuthDB
+    AuthDB -->|Valid token| Session
+    Session --> Scope
+    Scope -->|Check tool access| Validator
+    Validator --> Blocklist
+    Blocklist --> StringStrip
+    StringStrip -->|Approved code| Executor
+    Executor --> Output
+    Output --> Agent
+    Executor --> Cleanup
+    Validator --> Audit
+    Audit --> Cleanup
 ```
 
----
-
-## Authentication & Authorization
+## Authentication and Authorization
 
 ### Bearer Token Authentication
 
-All HTTP requests (SSE and streamable HTTP transports) require a valid bearer token in the `Authorization` header:
+All HTTP-based transports (streamable HTTP and SSE) enforce bearer token authentication via the `BearerAuthMiddleware` class.
 
-```http
-GET /mcp HTTP/1.1
-Authorization: Bearer xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
-```
+#### How It Works
 
-**Configuration:**
+1. **Client sends request** with `Authorization: Bearer <token>` header
+2. **Middleware validates token** against the configured secret (from `MATLAB_MCP_AUTH_TOKEN` environment variable)
+3. **Valid token** → request proceeds to MCP layer
+4. **Invalid/missing token** → server returns HTTP 401 JSON response
+
+#### Configuration
 
 ```bash
-# Generate a 64-character hex token
+# Generate a secure token
 matlab-mcp --generate-token
+
 # Output:
-#   6a7f9e2c5d1b8a3f4e6c9d2b5f8a1e3d7c2b5a9e1f6d3c8b4a7f2e5c9d1b3a
-#   
-#   Add to your shell environment:
-#   export MATLAB_MCP_AUTH_TOKEN="6a7f9e2c5d1b8a3f4e6c9d2b5f8a1e3d7c2b5a9e1f6d3c8b4a7f2e5c9d1b3a"
-#   
-#   (Windows PowerShell)
-#   $env:MATLAB_MCP_AUTH_TOKEN = "6a7f9e2c5d1b8a3f4e6c9d2b5f8a1e3d7c2b5a9e1f6d3c8b4a7f2e5c9d1b3a"
+# Bearer Token: 1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p
+#
+# Add to your shell:
+# export MATLAB_MCP_AUTH_TOKEN=1a2b3c4d5e6f7g8h9i0j1k2l3m4n5o6p
 ```
 
-**Token source:** Environment variable `MATLAB_MCP_AUTH_TOKEN` only. Tokens are read at server startup and compared using constant-time comparison (`hmac.compare_digest`) to prevent timing attacks.
+#### Token Source
 
-**When no token is set:** Authentication is disabled — all requests pass through. A startup warning is logged for HTTP transports without a token configured:
+- **Environment variable** (recommended): `MATLAB_MCP_AUTH_TOKEN`
+  - Set once per deployment; rotation requires updating env vars
+  - Works in Docker, K8s, systemd, supervisord, CI/CD pipelines
+  - Example:
+    ```bash
+    export MATLAB_MCP_AUTH_TOKEN="your-64-char-hex-token"
+    matlab-mcp --transport streamable-http
+    ```
 
-```
-WARNING: MATLAB_MCP_AUTH_TOKEN not set; HTTP transport is running without authentication!
-```
+- **Never in config files**: Config files can be accidentally committed. Always use environment variables.
 
-**Invalid token response:**
+#### Token Format
 
-```http
-HTTP/1.1 401 Unauthorized
-WWW-Authenticate: Bearer
-Content-Type: application/json
+- **Type**: 64-character hex string (256 bits of entropy)
+- **Generated via**: `secrets.token_hex(32)` (cryptographically secure)
+- **Comparison**: Constant-time comparison using `hmac.compare_digest()` (prevents timing attacks)
 
-{
-  "error": "unauthorized",
-  "message": "Valid Bearer token required"
-}
-```
+#### Exempt Endpoints
 
-**Exemptions:**
-- `/health` endpoint always bypasses authentication (for load balancer health checks)
-- `OPTIONS` requests bypass authentication (CORS pre-flight)
-- stdio transport has no authentication (single-user, inherits shell security)
+The following endpoints bypass authentication to support health checks and monitoring:
 
-### CORS Configuration
+- `GET /health` — health status (HTTP 200 or 503)
+- `OPTIONS *` — CORS pre-flight (allows browser-based clients)
 
-When HTTP transport is active, CORS headers are automatically configured:
+All other endpoints require a valid bearer token.
 
-| Header | Value | Purpose |
-|--------|-------|---------|
-| `Access-Control-Allow-Origin` | `*` | Allow all origins (agents may be on different hosts) |
-| `Access-Control-Allow-Methods` | `GET, POST, OPTIONS` | Standard HTTP methods |
-| `Access-Control-Allow-Headers` | `Authorization, Content-Type, Accept` | Require auth header support |
+### Scope-Based Authorization
 
-This enables browser-based agents (Claude Code) to make cross-origin requests to the server.
+*(Planned for v2.1)*
 
----
+Tools will be grouped into two scopes:
 
-## Input Validation & Sanitization
+| Scope | Tools | Use Case |
+|-------|-------|----------|
+| `execute` | `execute_code`, `check_code`, `get_workspace`, `upload_data`, `delete_file`, `list_files`, `read_*`, custom tools | AI agents executing code |
+| `admin` | `get_pool_status`, `cancel_job`, server lifecycle commands | Server operators only |
 
-### Code Security Validation
+For now, all authenticated users have full access. Future versions will support granular token claims.
 
-The `SecurityValidator` prevents dangerous MATLAB operations by checking code against a blocklist **before execution**.
+### Transport-Specific Behavior
 
-#### Default Blocklist
+| Transport | Auth Required | Notes |
+|-----------|---------------|-------|
+| **stdio** | No | Single-user, local only. Auth not applicable. |
+| **streamable-http** | Yes | Recommended for remote agents. Bearer token enforced. |
+| **sse** (deprecated) | Yes | Legacy multi-user transport. Bearer token enforced. |
+
+## Input Validation and Sanitization
+
+### MATLAB Code Validation
+
+All user-provided MATLAB code is validated before execution using the `SecurityValidator` class.
+
+#### Blocked Functions Detection
+
+The validator checks code against a default blocklist:
 
 ```yaml
 security:
@@ -135,273 +144,46 @@ security:
     - "unix"        # Execute Unix commands
     - "dos"         # Execute DOS/Windows commands
     - "!"           # Shell escape operator
-    - "eval"        # Execute string as MATLAB code
-    - "feval"       # Call function by dynamic name
-    - "evalc"       # Evaluate and capture output
-    - "evalin"      # Evaluate in caller/base workspace
-    - "assignin"    # Assign variable to caller workspace
+    - "eval"        # Execute arbitrary string as MATLAB code
+    - "feval"       # Call function by string name
+    - "evalc"       # Evaluate with captured output
+    - "evalin"      # Evaluate in different workspace
+    - "assignin"    # Assign variable in different workspace
     - "perl"        # Execute Perl scripts
     - "python"      # Execute Python scripts
+    - "web"         # Open web browser
 ```
 
-#### Smart Scanning
+#### Smart String/Comment Stripping
 
-The validator **strips string literals and comments** before checking, preventing false positives:
+To avoid false positives, the validator removes string literals and comments before checking:
 
 ```matlab
-% These are SAFE and will NOT trigger the blocklist:
-disp('The operating system is great')    % "system" inside string literal
-% system('ls')                            % "system" inside comment
-msg = "unix-based systems";              % "unix" inside string literal
-help('system')                           % "system" as help argument (inside string)
+% This is SAFE — "system" is in a comment and string:
+disp('The operating system is great')    % Safe
+msg = "Using system() in strings";       % Safe
 
-% This WILL be blocked:
-system('rm -rf /')                       % Actual system() function call
+% This is BLOCKED — actual function call:
+system('rm -rf /')                       % Blocked!
 ```
 
-**Customizing the blocklist:**
+The `_strip_string_literals()` helper removes:
+- Single-quoted strings: `'string'`
+- Double-quoted strings: `"string"`
+- Line comments: `% comment`
+- Block comments: `%{ ... %}`
+
+#### Customizing the Blocklist
 
 ```yaml
+# Disable blocking entirely (not recommended)
+security:
+  blocked_functions_enabled: false
+
+# Extend the blocklist
 security:
   blocked_functions_enabled: true
   blocked_functions:
-    - "system"
-    - "eval"
-    - "assignin"
-    - "web"
-    - "url"
-    # Add your own blocked patterns
-```
-
-**Error response when blocked:**
-
-```json
-{
-  "status": "failed",
-  "error": "ValidationError",
-  "message": "Code contains blocked function: 'system'",
-  "code": "BLOCKED_FUNCTION"
-}
-```
-
-### Filename Sanitization
-
-File operations (`upload_data`, `delete_file`, `read_*`) validate filenames to prevent path traversal attacks:
-
-**Rejected patterns:**
-- `../../etc/passwd` — parent directory traversal
-- `/etc/passwd` — absolute paths
-- `C:\Windows\System32` — Windows absolute paths
-- `file;rm -rf` — command separators (illegal chars)
-
-**Allowed characters:** `[a-zA-Z0-9._-]` only
-
-**Sanitized example:**
-
-```python
-sanitize_filename("my-data_v2.csv")      # ✓ ALLOWED
-sanitize_filename("../data/file.csv")    # ✗ REJECTED
-sanitize_filename("file; rm -rf /")      # ✗ REJECTED
-```
-
-### Upload Size Limits
-
-```yaml
-security:
-  max_upload_size_mb: 100  # Default: 100 MB
-```
-
-Uploads exceeding this limit are rejected:
-
-```json
-{
-  "status": "failed",
-  "error": "ValidationError",
-  "message": "Upload size 250 MB exceeds limit of 100 MB"
-}
-```
-
----
-
-## Human-in-the-Loop Approval Gates
-
-For sensitive operations, the server can require human approval before execution:
-
-```yaml
-hitl:
-  enabled: false                      # Enable human approval gates
-  protected_functions:                # Specific functions requiring approval
-    - "eval"
-    - "system"
-    - "assignin"
-  protect_file_ops: true              # Require approval for upload/delete
-  all_execute: false                  # Require approval for ALL code execution
-```
-
-**Approval flow:**
-
-1. Agent invokes a tool (e.g., `execute_code`)
-2. If HITL is enabled and the operation is protected, server calls `ctx.elicit()`
-3. Human reviews the request in their MCP client UI
-4. Human approves or denies
-5. If approved, execution proceeds; if denied, the operation is blocked
-
-**Protected operations:**
-- Code containing protected functions (`protected_functions` list)
-- File uploads and deletes (when `protect_file_ops: true`)
-- All code execution (when `all_execute: true`)
-
-**Example response when denied:**
-
-```json
-{
-  "status": "failed",
-  "error": "HumanApprovalDenied",
-  "message": "Human approval was declined for this operation"
-}
-```
-
----
-
-## Configuration Options & Recommended Values
-
-### Server Configuration
-
-```yaml
-server:
-  transport: "streamablehttp"        # Use streamable HTTP for remote agents
-  host: "127.0.0.1"                  # Default: loopback (safer, avoids firewall)
-  port: 8765
-  log_level: "info"
-```
-
-**Why loopback default?** Windows 10 Firewall blocks inbound connections to `0.0.0.0`. Using `127.0.0.1` (loopback) prevents UAC prompts and firewall dialogs. If you need remote access, use a reverse proxy or set `MATLAB_MCP_SERVER_HOST=0.0.0.0`.
-
-### Execution Configuration
-
-```yaml
-execution:
-  workspace_isolation: true           # ALWAYS: Reset workspace between sessions
-  temp_cleanup_on_disconnect: true    # ALWAYS: Delete temp files on session end
-  sync_timeout: 30                    # Sync execution timeout (seconds)
-  max_execution_time: 86400           # Max job duration (24 hours)
-```
-
-### Security Configuration
-
-```yaml
-security:
-  blocked_functions_enabled: true     # ALWAYS: Enable in production
-  blocked_functions:
-    - "system"
-    - "eval"
-    - "assignin"
-    # ... (see default blocklist above)
-  max_upload_size_mb: 100
-```
-
-### Session Configuration
-
-```yaml
-sessions:
-  max_sessions: 50                    # Limit concurrent sessions
-  session_timeout: 3600               # Idle timeout (1 hour)
-  job_retention_seconds: 86400        # Keep job metadata for 24 hours
-```
-
----
-
-## Best Practices for Secure Deployment
-
-### Personal Use (Single Agent, Single Machine)
-
-```yaml
-server:
-  transport: "stdio"                  # No network exposure
-  
-# No authentication needed — shell session is the security boundary
-```
-
-**Recommendation:** Use stdio. Your terminal login is the security boundary; MATLAB runs with your user permissions.
-
----
-
-### Team Server (Multiple Agents, Shared MATLAB)
-
-```yaml
-server:
-  transport: "streamablehttp"
-  host: "127.0.0.1"
-  port: 8765
-
-security:
-  blocked_functions_enabled: true
-  require_proxy_auth: true            # MUST: Acknowledge reverse proxy auth
-  max_upload_size_mb: 50
-  
-sessions:
-  max_sessions: 10
-  session_timeout: 1800               # Aggressive idle timeout
-
-hitl:
-  enabled: false                      # Optional: enable for high-risk operations
-```
-
-**Deployment steps:**
-
-1. Run server behind a reverse proxy (nginx, Caddy, Traefik) on `127.0.0.1:8765`
-2. Configure proxy to require authentication (OAuth, LDAP, HTTP Basic)
-3. Set `MATLAB_MCP_AUTH_TOKEN` for agent-to-server communication
-4. Configure DNS to point agents to the proxy URL (not direct server IP)
-
-**Nginx example:**
-
-```nginx
-upstream matlab_mcp {
-    server 127.0.0.1:8765;
-}
-
-server {
-    listen 443 ssl http2;
-    server_name matlab-server.mycompany.com;
-
-    ssl_certificate /etc/letsencrypt/live/matlab-server.mycompany.com/fullchain.pem;
-    ssl_certificate_key /etc/letsencrypt/live/matlab-server.mycompany.com/privkey.pem;
-
-    auth_basic "MATLAB MCP Server";
-    auth_basic_user_file /etc/nginx/htpasswd;
-
-    location /mcp {
-        proxy_pass http://matlab_mcp;
-        proxy_set_header Authorization $http_authorization;
-        proxy_pass_header Authorization;
-        
-        # For SSE/streamable HTTP
-        proxy_http_version 1.1;
-        proxy_buffering off;
-        proxy_request_buffering off;
-    }
-
-    location /health {
-        proxy_pass http://matlab_mcp/health;
-        access_log off;
-    }
-}
-```
-
----
-
-### Production Deployment (Enterprise)
-
-```yaml
-server:
-  transport: "streamablehttp"
-  host: "127.0.0.1"                  # Never expose to public internet
-  port: 8765
-
-security:
-  blocked_functions_enabled: true
-  blocked_functions:                 # Review for your use case
     - "system"
     - "unix"
     - "dos"
@@ -413,139 +195,300 @@ security:
     - "assignin"
     - "perl"
     - "python"
-    - "web"                          # Add any dangerous functions
-  require_proxy_auth: true
-  max_upload_size_mb: 50
-
-sessions:
-  max_sessions: 5
-  session_timeout: 900                # 15-minute idle timeout
-
-hitl:
-  enabled: true                       # Require approval for protected ops
-  protected_functions:
-    - "eval"
-    - "system"
-    - "assignin"
-  protect_file_ops: true
-  all_execute: false
-
-monitoring:
-  enabled: true
-  metrics_db: "/var/lib/matlab-mcp/metrics.db"  # Persistent metrics
+    - "web"
+    - "writefile"      # Add custom blocks as needed
+    - "writetable"
 ```
 
-**Deployment checklist:**
+### Filename Sanitization
 
-- [ ] Run behind TLS reverse proxy (nginx, Traefik, etc.)
-- [ ] Enable authentication on the reverse proxy (OAuth 2.0, LDAP, mTLS)
-- [ ] Set `MATLAB_MCP_AUTH_TOKEN` for server-agent communication
-- [ ] Enable monitoring and review metrics dashboard regularly
-- [ ] Enable HITL gates for sensitive operations
-- [ ] Review and customize the blocklist for your use case
-- [ ] Set aggressive session/execution timeouts
-- [ ] Monitor disk space for temp files and metrics database
-- [ ] Rotate logs regularly (configure your log manager)
-- [ ] Restrict MATLAB toolbox access if needed (via startup script)
+File uploads and deletions are validated against path traversal and invalid characters:
+
+```python
+# Valid filenames:
+"data.mat"           # OK
+"my_results_v2.csv"  # OK
+"figure_2024-01.png" # OK
+
+# Invalid filenames:
+"../../etc/passwd"   # Path traversal — REJECTED
+"file\nname.txt"     # Newline — REJECTED
+"file$name.mat"      # $ character — REJECTED
+```
+
+Allowed characters: `[a-zA-Z0-9._-]` (alphanumeric, dot, underscore, hyphen)
+
+### Workspace Variable Injection
+
+When executing code, the server injects read-only context variables:
+
+```matlab
+__mcp_job_id__     % Unique job identifier (UUID)
+__mcp_session_id__ % Session identifier
+__mcp_temp_dir__   % Session temp directory path
+```
+
+These enable helper functions like `mcp_progress()` to report progress without user input.
+
+## Security-Related Configuration Options
+
+### Server Config
+
+```yaml
+server:
+  host: "127.0.0.1"           # Bind to localhost by default (no Windows firewall UAC)
+  port: 8765                   # IANA registered port for MCP
+  transport: "streamable-http" # Recommended: "stdio", "streamable-http", or "sse"
+```
+
+**Recommendation**: Default `127.0.0.1` prevents accidental network exposure. Change to `0.0.0.0` only when deploying behind a reverse proxy with authentication.
+
+### Security Config
+
+```yaml
+security:
+  blocked_functions_enabled: true
+  blocked_functions: [...]          # See "Blocked Functions" section above
+  workspace_isolation: true          # Clear workspace between sessions
+  upload_max_size_mb: 100            # Max file upload size
+  filename_max_length: 255           # Max filename length
+```
+
+**Workspace isolation** is critical for multi-user deployments. When enabled:
+```matlab
+clear all
+clear global
+clear functions
+fclose all
+restoredefaultpath
+```
+
+### Session Config
+
+```yaml
+session:
+  max_sessions: 50                   # Prevent resource exhaustion
+  session_timeout_seconds: 3600      # 1 hour idle timeout
+  temp_cleanup_on_disconnect: true   # Delete temp files when session ends
+```
+
+### Monitoring & Audit
+
+```yaml
+monitoring:
+  enabled: true
+  store_path: "metrics.db"           # SQLite for audit log
+  events:
+    - "execution_started"
+    - "execution_completed"
+    - "execution_failed"
+    - "blocked_function_attempt"     # Logged when validator blocks code
+    - "upload_attempted"
+    - "session_created"
+    - "session_destroyed"
+```
+
+## Best Practices for Secure Deployment
+
+### Personal/Local Use
+
+```bash
+# Single-user, no network exposure
+matlab-mcp --transport stdio
+
+# No authentication needed; socket-based communication with local tool
+```
+
+### Team Server (Internal Network)
+
+```yaml
+# config.yaml
+server:
+  transport: "streamable-http"
+  host: "0.0.0.0"
+  port: 8765
+
+security:
+  blocked_functions_enabled: true
+  workspace_isolation: true
+  require_proxy_auth: false  # You're using bearer token instead
+```
+
+```bash
+# Terminal
+export MATLAB_MCP_AUTH_TOKEN="your-secure-token"
+matlab-mcp --config config.yaml
+```
+
+**Network setup:**
+- Deploy on a **private network** (VPN, intranet, corporate LAN)
+- Share the bearer token via **secure channel** (1Password, Vault, GitOps secret)
+- Agents connect with: `http://internal-host:8765/mcp`
+
+### Production (Internet-Facing)
+
+```yaml
+# config.yaml
+server:
+  transport: "streamable-http"
+  host: "127.0.0.1"          # Bind to localhost ONLY
+  port: 8765
+
+security:
+  blocked_functions_enabled: true
+  workspace_isolation: true
+```
+
+**Network setup:**
+1. **Reverse proxy** (nginx, Caddy, Traefik) with:
+   - TLS termination (HTTPS)
+   - Reverse proxy auth (Basic Auth, OAuth2, API key validation)
+   - Rate limiting
+2. **Server receives** traffic from proxy only, never from internet directly
+3. **Agents connect** via: `https://your-domain.com/mcp`
+
+**Example nginx config:**
+```nginx
+server {
+    listen 443 ssl;
+    server_name your-domain.com;
+    
+    ssl_certificate /path/to/cert.pem;
+    ssl_certificate_key /path/to/key.pem;
+    
+    location /mcp {
+        # Require Authorization header (agent sets this)
+        auth_request /validate_token;
+        
+        proxy_pass http://127.0.0.1:8765;
+        proxy_set_header Authorization $http_authorization;
+        proxy_set_header Host $host;
+    }
+    
+    location /validate_token {
+        # Custom auth validation (can call external service)
+        proxy_pass http://auth-service:9000;
+    }
+}
+```
+
+### Docker Deployment
+
+```dockerfile
+FROM python:3.12-slim
+
+# Install MATLAB Engine API
+COPY matlab_engine*.tar.gz /tmp/
+RUN pip install /tmp/matlab_engine*.tar.gz
+
+# Install MCP server
+RUN pip install matlab-mcp-python
+
+# Non-root user
+RUN useradd -m matlab_mcp
+USER matlab_mcp
+
+EXPOSE 8765
+
+# Token from environment variable
+CMD ["matlab-mcp", "--transport", "streamable-http", "--host", "0.0.0.0"]
+```
+
+**Run with:**
+```bash
+docker run \
+  -e MATLAB_MCP_AUTH_TOKEN="your-token" \
+  -e MATLAB_ROOT="/opt/matlab" \
+  -v /opt/matlab:/opt/matlab:ro \
+  -p 8765:8765 \
+  matlab-mcp:latest
+```
+
+### Kubernetes Deployment
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: matlab-mcp-auth
+type: Opaque
+stringData:
+  token: "your-secure-token"
 
 ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matlab-mcp
+spec:
+  replicas: 1  # Elastic engine pool doesn't scale horizontally
+  selector:
+    matchLabels:
+      app: matlab-mcp
+  template:
+    metadata:
+      labels:
+        app: matlab-mcp
+    spec:
+      containers:
+      - name: mcp
+        image: matlab-mcp:latest
+        env:
+        - name: MATLAB_MCP_AUTH_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: matlab-mcp-auth
+              key: token
+        ports:
+        - containerPort: 8765
+        resources:
+          requests:
+            memory: "2Gi"
+            cpu: "1"
+          limits:
+            memory: "4Gi"
+            cpu: "2"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8765
+          initialDelaySeconds: 30
+          periodSeconds: 10
+```
 
 ## Reporting Security Vulnerabilities
 
-If you discover a security vulnerability in the MATLAB MCP Server, please **do not open a public GitHub issue**. Instead:
+If you discover a security vulnerability in the MATLAB MCP server:
 
-1. **Email the maintainer:** [security@your-domain.com] with:
+1. **Do NOT open a public GitHub issue**
+2. **Email**: [security@hansur94.dev](mailto:security@hansur94.dev) with:
    - Description of the vulnerability
    - Steps to reproduce
    - Potential impact
    - Suggested fix (if you have one)
 
-2. **Include in the subject line:** `[SECURITY] MATLAB MCP Server vulnerability`
+We aim to respond within **48 hours** and will coordinate a fix and disclosure timeline with you.
 
-3. **Allow time for a fix:** Expect a response within 48 hours and a patch release within 7 days for critical issues.
+### Vulnerability Disclosure Policy
 
-4. **Responsible disclosure:** Avoid sharing vulnerability details publicly until a patch is released.
+- **Private disclosure period**: Up to 90 days
+- **Credit**: Your name/organization in release notes (if desired)
+- **CVE request**: We will request a CVE for critical vulnerabilities
+- **Public disclosure**: GitHub Security Advisory after fix is released
 
-**Public vulnerability tracking:** Once patched, we'll acknowledge the issue in the [CHANGELOG](CHANGELOG.md) and GitHub release notes, crediting the reporter (if desired).
+### Known Limitations
 
----
-
-## Data Flow Diagram: Request to Execution
-
-```mermaid
-sequenceDiagram
-    participant Agent as AI Agent
-    participant Auth as BearerAuth Middleware
-    participant MCP as FastMCP Server
-    participant Validator as SecurityValidator
-    participant Executor as JobExecutor
-    participant Engine as MATLAB Engine
-
-    Agent->>Auth: GET /mcp + Bearer token
-    Auth->>Auth: Verify token (constant-time)
-    
-    alt Token invalid
-        Auth-->>Agent: 401 Unauthorized
-    else Token valid
-        Auth->>MCP: Forward request
-        MCP->>MCP: Parse MCP message
-        MCP->>Validator: Check code safety
-        
-        alt Code contains blocked function
-            Validator-->>MCP: ValidationError
-            MCP-->>Agent: {status: "failed", error: "ValidationError"}
-        else Code is safe
-            Validator->>Executor: Execute code
-            Executor->>Executor: Inject job context
-            Executor->>Engine: eval(code)
-            Engine->>Engine: Run in isolated workspace
-            Engine-->>Executor: {output, variables, figures}
-            Executor->>Agent: {status: "completed", output, ...}
-        end
-    end
-```
+| Issue | Status | Workaround |
+|-------|--------|-----------|
+| Regex-based code validation (not a parser) | By design | Enable `auto_check_before_execute: true` in config |
+| SSE transport deprecated | v2.0+ | Use `streamable-http` instead |
+| No token rotation during runtime | Planned v2.1 | Restart server to rotate tokens |
+| No per-tool scopes (yet) | Planned v2.1 | Use admin tokens carefully |
 
 ---
 
-## Testing Security
+## See Also
 
-The test suite includes comprehensive security checks:
-
-```bash
-# Run all security-related tests
-python -m pytest tests/test_security.py -v
-python -m pytest tests/test_auth_middleware.py -v
-python -m pytest tests/test_tools.py::TestExecuteCodeSecurity -v
-python -m pytest tests/test_tools_files.py -v
-
-# Check for code quality issues
-ruff check src/
-
-# Audit dependencies for known vulnerabilities
-pip-audit
-```
-
-**Key test coverage:**
-- Blocked function detection (with string/comment stripping)
-- Filename sanitization (path traversal prevention)
-- Bearer token validation (constant-time comparison)
-- HITL approval gate logic
-- Workspace isolation between sessions
-- Upload size enforcement
-
----
-
-## Security Audit Checklist
-
-Before deploying to production, verify:
-
-- [ ] **Authentication enabled:** `MATLAB_MCP_AUTH_TOKEN` is set
-- [ ] **Reverse proxy configured:** Server is not exposed directly to internet
-- [ ] **Blocklist reviewed:** Customize for your use case
-- [ ] **Session limits enforced:** `max_sessions` and `session_timeout` configured
-- [ ] **Upload limits set:** `max_upload_size_mb` is reasonable
-- [ ] **Monitoring enabled:** Access metrics at `/health` and `/metrics` endpoints
-- [ ] **Logs reviewed:** Check for errors or suspicious patterns regularly
-- [ ] **Firewall configured:** Only reverse proxy port (443) is exposed to network
-- [ ] **HITL gates enabled:** For high-risk operations (if needed)
-- [ ] **Dependencies audited:** Run `pip-audit` for known CVEs
+- [Configuration](Configuration.md) — Full config reference
+- [Windows Deployment](windows-deployment.md) — No-admin setup guide
+- [Troubleshooting](Troubleshooting.md) — Debug auth and security issues

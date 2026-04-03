@@ -1,1009 +1,1133 @@
 # API Reference
 
-This page documents all public APIs, classes, and functions exposed by the MATLAB MCP Server across JavaScript, MATLAB/Objective-C, and Python implementations.
-
-## Architecture Overview
+This document provides a comprehensive reference for all public APIs, classes, and functions in the MATLAB MCP Server project, organized by module and subsystem.
 
 ```mermaid
 classDiagram
     class MatlabMCPServer {
-        -pool: EnginePoolManager
-        -tracker: JobTracker
-        -executor: JobExecutor
-        -sessions: SessionManager
-        -security: SecurityValidator
-        -formatter: ResultFormatter
-        -config: AppConfig
-        +execute_code_impl(code: str) dict
-        +check_code_impl(code: str) dict
-        +get_workspace_impl() dict
-        +execute_code_impl_with_hitl(code: str, ctx: Context) dict
+        +pool: EnginePoolManager
+        +tracker: JobTracker
+        +executor: JobExecutor
+        +sessions: SessionManager
+        +security: SecurityValidator
+        +config: AppConfig
+        +monitoring: MetricsCollector
     }
     
     class EnginePoolManager {
-        -engines: list[MatlabEngineWrapper]
-        -queue: asyncio.Queue
-        +acquire() MatlabEngineWrapper
+        +acquire() Future[MatlabEngineWrapper]
         +release(engine: MatlabEngineWrapper)
         +get_status() dict
-        +shutdown()
+        +run_health_checks()
     }
     
     class MatlabEngineWrapper {
-        -engine: matlab.engine.MatlabEngine
-        -state: EngineState
-        -workspace: dict
-        +eval(code: str, background: bool = False)
-        +health_check()
-        +clear_workspace()
+        +execute(code: str, background: bool) Future
+        +start()
+        +stop()
+        +is_alive() bool
+        +health_check() bool
     }
     
     class JobExecutor {
-        -pool: EnginePoolManager
-        -tracker: JobTracker
-        -config: AppConfig
-        +execute(session_id: str, code: str, temp_dir: str) Job
-        -inject_job_context(engine, job, temp_dir)
-        -safe_serialize(value) JSON
-        -build_result(engine, job) dict
+        +execute(code: str, session_id: str) dict
     }
     
     class JobTracker {
-        -jobs: dict[str, Job]
-        +create_job(session_id: str, code: str) Job
-        +get_job(job_id: str) Job | None
+        +create_job(session_id: str) Job
+        +get_job(job_id: str) Optional[Job]
         +list_jobs(session_id: str) list[Job]
-        +prune(retention_seconds: int)
+        +prune()
+    }
+    
+    class Job {
+        +id: str
+        +session_id: str
+        +status: JobStatus
+        +result: Optional[dict]
+        +error: Optional[str]
+        +mark_running()
+        +mark_completed(result: dict)
+        +mark_failed(error: str)
     }
     
     class SessionManager {
-        -sessions: dict[str, Session]
-        +create_session(session_id: str | None) Session
-        +get_session(session_id: str) Session | None
-        +get_or_create_default() Session
-        +cleanup_idle_sessions()
+        +create_session(session_id: str) Session
+        +get_session(session_id: str) Optional[Session]
+        +destroy_session(session_id: str)
+        +cleanup_expired()
     }
     
     class SecurityValidator {
-        -blocked_functions: set[str]
-        -enabled: bool
-        +check_code(code: str) None | BlockedFunctionError
+        +check_code(code: str)
         +sanitize_filename(filename: str) str
     }
     
-    class ResultFormatter {
-        -max_inline_text_length: int
-        +format_result(output: str, variables: dict, figures: list, files: list) dict
-        -truncate_text(text: str) dict
-        -summarize_variable(name: str, value: Any) dict
+    class MetricsCollector {
+        +record_event(event_type: str)
+        +snapshot() dict
+        +sample_status()
     }
     
     class BearerAuthMiddleware {
-        -token: str | None
-        +__call__(scope, receive, send) ASGI
-    }
-    
-    class HITLConfig {
-        -enabled: bool
-        -protected_functions: set[str]
-        -protect_file_ops: bool
-        -all_execute: bool
+        +__init__(app: ASGI3App, token: Optional[str])
+        +__call__(scope: dict) Awaitable
     }
     
     MatlabMCPServer --> EnginePoolManager
-    MatlabMCPServer --> JobExecutor
     MatlabMCPServer --> JobTracker
+    MatlabMCPServer --> JobExecutor
     MatlabMCPServer --> SessionManager
     MatlabMCPServer --> SecurityValidator
-    MatlabMCPServer --> ResultFormatter
-    MatlabMCPServer --> HITLConfig
-    JobExecutor --> EnginePoolManager
-    JobExecutor --> JobTracker
+    MatlabMCPServer --> MetricsCollector
+    
     EnginePoolManager --> MatlabEngineWrapper
+    JobExecutor --> JobTracker
+    JobTracker --> Job
+    SessionManager --> Session
 ```
 
 ---
 
-## Python API
+## Server Module (`src/matlab_mcp/server.py`)
 
-### Core Server Module (`src/matlab_mcp/server.py`)
+### `MatlabMCPServer`
 
-#### Class: `MatlabMCPServer`
-
-Main MCP server class that orchestrates all components and exposes MCP tools.
+Main server orchestrator that manages all subsystems.
 
 ```python
 class MatlabMCPServer:
-    def __init__(self, config: AppConfig) -> None
+    """Orchestrates MATLAB MCP server with pooling, jobs, sessions, and monitoring."""
+    
+    pool: EnginePoolManager
+    tracker: JobTracker
+    executor: JobExecutor
+    sessions: SessionManager
+    security: SecurityValidator
+    monitoring: Optional[MetricsCollector]
+    config: AppConfig
 ```
 
-**Parameters:**
-- `config` (`AppConfig`): Complete application configuration including server, pool, execution, security, and monitoring settings
+**Initialization:**
+```python
+server = MatlabMCPServer(
+    config: AppConfig,
+    monitoring_enabled: bool = True
+) -> MatlabMCPServer
+```
 
-**Attributes:**
-- `pool` (`EnginePoolManager`): Engine pooling and lifecycle management
-- `tracker` (`JobTracker`): Job tracking and status polling
-- `executor` (`JobExecutor`): Job execution orchestration
-- `sessions` (`SessionManager`): Session and workspace management
-- `security` (`SecurityValidator`): Code and filename security validation
-- `formatter` (`ResultFormatter`): Result formatting and output structuring
-- `config` (`AppConfig`): Runtime configuration
+### `create_server(config: AppConfig) -> FastMCP`
+
+Factory function that creates and configures a FastMCP server with all tools registered and lifespan management.
+
+**Returns:** FastMCP server instance ready for `run(transport=..., host=..., port=...)`
+
+**Parameters:**
+- `config` (AppConfig): Configuration loaded from YAML or environment
 
 **Example:**
 ```python
 from matlab_mcp.config import load_config
-from matlab_mcp.server import MatlabMCPServer
+from matlab_mcp.server import create_server
 
 config = load_config("config.yaml")
-server = MatlabMCPServer(config)
+mcp = create_server(config)
+mcp.run(transport="stdio")
 ```
 
-**Exceptions:**
-- Raises `ValueError` if config validation fails or required components cannot initialize
+### `main()`
 
----
+CLI entry point for the server.
 
-#### Function: `main()`
-
-CLI entry point for the server with argument parsing and transport selection.
-
+**Signature:**
 ```python
 def main() -> None
 ```
 
-**Parameters:** None (reads from `sys.argv`)
-
-**CLI Arguments:**
-- `--config PATH`: Path to YAML configuration file (default: `config.yaml`)
-- `--transport {stdio,sse,streamablehttp}`: Override transport (default: from config)
-- `--generate-token`: Generate and print a 64-character hex bearer token, then exit
-
-**Behavior:**
-- Loads configuration from YAML and environment variable overrides
-- Warns if token-like keys are found in config YAML
-- Warns if HTTP/SSE transport selected without `MATLAB_MCP_AUTH_TOKEN` environment variable
-- Selects transport branch and starts server via `FastMCP.run()`
-- Handles keyboard interrupt gracefully
+**Arguments:**
+- `--transport {stdio,sse,http}`: Transport mode (default: stdio)
+- `--host HOST`: Server bind address (default: 127.0.0.1)
+- `--port PORT`: Server port (default: 8765 for HTTP)
+- `--config CONFIG`: Path to config.yaml (default: auto-discovery)
+- `--generate-token`: Generate a random 64-char bearer token and print env var snippets, then exit
+- `--inspect`: Start server in inspect mode (no MATLAB required, tools return canned responses)
 
 **Example:**
 ```bash
-# Start with default config
-matlab-mcp
-
-# Generate a token for auth
+matlab-mcp --transport sse --host 0.0.0.0 --port 8765
 matlab-mcp --generate-token
-# Output: 8f2a9c1d5e7b3f4a8c2d9e1b5f7a3c8d9e1b5f7a3c8d9e1b5f7a3c8d9e1b5f
-
-# Start with HTTP transport
-matlab-mcp --transport streamablehttp
 ```
 
 ---
 
-### Configuration Module (`src/matlab_mcp/config.py`)
+## Configuration Module (`src/matlab_mcp/config.py`)
 
-#### Function: `load_config(path: Path | None) -> AppConfig`
+### `load_config(path: Optional[str] = None) -> AppConfig`
 
-Load complete server configuration from YAML file and environment variable overrides.
+Load configuration from YAML file with environment variable overrides.
 
 **Parameters:**
-- `path` (`Path | None`): Path to `config.yaml` file; if `None` or file missing, uses all defaults
+- `path` (Optional[str]): Path to config.yaml. If None, searches current directory and default locations.
 
-**Returns:** `AppConfig` — complete validated configuration
+**Returns:** Fully validated AppConfig instance
 
-**Behavior:**
-- Parses YAML from file if present
-- Applies environment variable overrides using `MATLAB_MCP_*` prefix
-- Resolves relative paths to absolute paths
-- Warns if token-like keys found in raw YAML data
-- Validates all fields via Pydantic models
-
-**Exceptions:**
-- Raises `yaml.YAMLError` if YAML is malformed
-- Raises `ValidationError` if configuration values fail type/constraint validation
+**Raises:**
+- `FileNotFoundError`: If config file not found
+- `pydantic.ValidationError`: If config values fail validation
 
 **Example:**
 ```python
 from matlab_mcp.config import load_config
 
-# Load from file with env overrides
-config = load_config(Path("config.yaml"))
-
-# Load defaults only
-config = load_config(None)
-
-# Check configuration
-print(config.server.transport)  # "stdio" or "sse" or "streamablehttp"
-print(config.pool.max_engines)  # 10 (default)
+config = load_config("examples/config_multiuser.yaml")
+print(config.server.port)  # 8765
 ```
 
----
+### `AppConfig`
 
-#### Class: `AppConfig`
-
-Root configuration model containing all sub-configurations.
+Top-level configuration container with all subsystem settings.
 
 ```python
 class AppConfig(BaseModel):
     server: ServerConfig
     pool: PoolConfig
     execution: ExecutionConfig
-    output: OutputConfig
     security: SecurityConfig
-    sessions: SessionsConfig
-    monitoring: MonitoringConfig | None
-    hitl: HITLConfig
+    sessions: SessionConfig
     workspace: WorkspaceConfig
+    monitoring: MonitoringConfig
+    output: OutputConfig
+    hitl: Optional[HITLConfig] = None
 ```
 
-**Attributes:**
-- `server` (`ServerConfig`): Transport, host, port, logging
-- `pool` (`PoolConfig`): Engine pool sizing and scaling
-- `execution` (`ExecutionConfig`): Execution timeouts and workspace isolation
-- `output` (`OutputConfig`): Result formatting and plot conversion
-- `security` (`SecurityConfig`): Blocked functions, upload limits
-- `sessions` (`SessionsConfig`): Session limits and timeouts
-- `monitoring` (`MonitoringConfig | None`): Metrics collection (optional)
-- `hitl` (`HITLConfig`): Human-in-the-loop approval gates
-- `workspace` (`WorkspaceConfig`): MATLAB startup paths and commands
+### `ServerConfig`
 
-**Example:**
-```python
-config = load_config(None)
-print(f"Transport: {config.server.transport}")
-print(f"Max engines: {config.pool.max_engines}")
-print(f"Sync timeout: {config.execution.sync_timeout}s")
-```
-
----
-
-#### Class: `ServerConfig`
-
-HTTP server and transport configuration.
+Server transport, host, and port settings.
 
 ```python
 class ServerConfig(BaseModel):
-    name: str = "matlab-mcp-server"
     transport: Literal["stdio", "sse", "streamablehttp"] = "stdio"
     host: str = "127.0.0.1"
     port: int = 8765
-    log_level: str = "info"
-    drain_timeout_seconds: int = 300
     stateless_http: bool = False
 ```
 
-**Attributes:**
-- `name` (`str`): Server identifier (default: `"matlab-mcp-server"`)
-- `transport` (`Literal["stdio", "sse", "streamablehttp"]`): Protocol for agent communication
-  - `"stdio"`: Single-user, local; no auth needed
-  - `"sse"`: Multi-user via Server-Sent Events; deprecated but backward-compatible
-  - `"streamablehttp"`: Multi-user via streamable HTTP; recommended for remote agents
-- `host` (`str`): Bind address (default: `"127.0.0.1"` for Windows no-admin compatibility)
-- `port` (`int`): Listen port (default: `8765`)
-- `log_level` (`str`): Python logging level (default: `"info"`)
-- `drain_timeout_seconds` (`int`): Graceful shutdown timeout (default: `300`)
-- `stateless_http` (`bool`): Enable stateless mode for multi-instance deployments (default: `False`)
+**Environment Overrides:**
+- `MATLAB_MCP_SERVER_TRANSPORT`: e.g., "sse"
+- `MATLAB_MCP_SERVER_HOST`: e.g., "0.0.0.0"
+- `MATLAB_MCP_SERVER_PORT`: e.g., "8000"
+- `MATLAB_MCP_SERVER_STATELESS_HTTP`: "true" or "false"
 
-**Environment Variable Overrides:**
-- `MATLAB_MCP_SERVER_TRANSPORT` → `transport`
-- `MATLAB_MCP_SERVER_HOST` → `host`
-- `MATLAB_MCP_SERVER_PORT` → `port`
-- `MATLAB_MCP_SERVER_LOG_LEVEL` → `log_level`
+### `PoolConfig`
 
-**Example:**
-```yaml
-# config.yaml
-server:
-  transport: streamablehttp
-  host: 127.0.0.1
-  port: 8765
-  stateless_http: false
-```
-
----
-
-#### Class: `PoolConfig`
-
-MATLAB engine pool configuration.
+Engine pool sizing and health check settings.
 
 ```python
 class PoolConfig(BaseModel):
     min_engines: int = 2
     max_engines: int = 10
-    scale_down_idle_timeout: int = 900
-    engine_start_timeout: int = 120
-    health_check_interval: int = 60
-    proactive_warmup_threshold: float = 0.8
-    queue_max_size: int = 50
-    matlab_root: str | None = None
+    engine_timeout: float = 300.0
+    health_check_interval: float = 60.0
+    acquire_timeout: float = 30.0
 ```
 
-**Attributes:**
-- `min_engines` (`int`): Minimum engines to keep warm (default: `2`)
-- `max_engines` (`int`): Maximum engines to scale to (default: `10`)
-- `scale_down_idle_timeout` (`int`): Seconds to idle before removing excess engines (default: `900`)
-- `engine_start_timeout` (`int`): Seconds to wait for engine startup (default: `120`)
-- `health_check_interval` (`int`): Seconds between periodic health checks (default: `60`)
-- `proactive_warmup_threshold` (`float`): Pool utilization threshold to start warming new engines (default: `0.8`)
-- `queue_max_size` (`int`): Max pending execution requests to queue (default: `50`)
-- `matlab_root` (`str | None`): Explicit MATLAB installation root; if `None`, auto-detected
+### `ExecutionConfig`
 
-**Environment Variable Overrides:**
-- `MATLAB_MCP_POOL_MIN_ENGINES` → `min_engines`
-- `MATLAB_MCP_POOL_MAX_ENGINES` → `max_engines`
-
-**Example:**
-```yaml
-# config.yaml
-pool:
-  min_engines: 2
-  max_engines: 16
-  scale_down_idle_timeout: 600
-```
-
----
-
-#### Class: `ExecutionConfig`
-
-Code execution and job configuration.
+Job execution timeouts and workspace settings.
 
 ```python
 class ExecutionConfig(BaseModel):
-    sync_timeout: int = 30
-    max_execution_time: int = 86400
-    workspace_isolation: bool = True
-    engine_affinity: bool = False
-    temp_cleanup_on_disconnect: bool = True
-```
-
-**Attributes:**
-- `sync_timeout` (`int`): Seconds before promoting sync job to async (default: `30`)
-- `max_execution_time` (`int`): Max seconds to run a single job (default: `86400` = 24h)
-- `workspace_isolation` (`bool`): Isolate workspaces by session (default: `True`)
-- `engine_affinity` (`bool`): Sticky-route sessions to same engine when possible (default: `False`)
-- `temp_cleanup_on_disconnect` (`bool`): Clean up session temp directory on disconnect (default: `True`)
-
-**Example:**
-```yaml
-execution:
-  sync_timeout: 30
-  max_execution_time: 3600  # 1 hour max
+    sync_timeout: float = 10.0
+    max_job_queue: int = 100
+    job_retention_hours: int = 24
+    async_job_check_interval: float = 2.0
 ```
 
 ---
 
-#### Class: `SecurityConfig`
+## Pool Module (`src/matlab_mcp/pool/`)
 
-Code and file security configuration.
+### `EnginePoolManager`
 
-```python
-class SecurityConfig(BaseModel):
-    blocked_functions_enabled: bool = True
-    blocked_functions: set[str] = {
-        "system", "unix", "dos", "eval", "evalin",
-        "assignin", "disp", "load", "save", "delete",
-        "rmdir", "mkdir", "cd"
-    }
-    max_upload_size_mb: int = 100
-    require_proxy_auth: bool = False
-```
-
-**Attributes:**
-- `blocked_functions_enabled` (`bool`): Enforce blocked function checks (default: `True`)
-- `blocked_functions` (`set[str]`): Function names that trigger `BlockedFunctionError` (default: dangerous I/O functions)
-- `max_upload_size_mb` (`int`): Max file upload size in MB (default: `100`)
-- `require_proxy_auth` (`bool`): Require reverse proxy authentication header (default: `False`)
-
-**Example:**
-```yaml
-security:
-  blocked_functions_enabled: true
-  blocked_functions:
-    - system
-    - eval
-    - load
-  max_upload_size_mb: 500
-```
-
----
-
-#### Class: `HITLConfig`
-
-Human-in-the-loop approval gate configuration.
-
-```python
-class HITLConfig(BaseModel):
-    enabled: bool = False
-    protected_functions: set[str] = set()
-    protect_file_ops: bool = False
-    all_execute: bool = False
-```
-
-**Attributes:**
-- `enabled` (`bool`): Enable HITL approval gates (default: `False`)
-- `protected_functions` (`set[str]`): Function names requiring approval before execution (default: empty)
-- `protect_file_ops` (`bool`): Require approval for upload/delete file operations (default: `False`)
-- `all_execute` (`bool`): Require approval for all code execution (overrides protected functions) (default: `False`)
-
-**Example:**
-```yaml
-hitl:
-  enabled: true
-  protected_functions:
-    - system
-    - eval
-  protect_file_ops: true
-  all_execute: false
-```
-
----
-
-### Engine Pool Module (`src/matlab_mcp/pool/manager.py`)
-
-#### Class: `EnginePoolManager`
-
-Manages a pool of MATLAB engine instances with auto-scaling.
+Manages a pool of MATLAB engines with elastic scaling.
 
 ```python
 class EnginePoolManager:
-    def __init__(self, config: PoolConfig, workspace_config: WorkspaceConfig) -> None
+    """Manages lifecycle of MATLAB engine pool with dynamic scaling."""
+    
+    async def acquire() -> MatlabEngineWrapper
+    """
+    Acquire an engine from the pool. Blocks if all engines busy; scales up if possible.
+    
+    Returns:
+        MatlabEngineWrapper: Available engine in IDLE state
+    
+    Raises:
+        asyncio.TimeoutError: If acquire_timeout exceeded
+        RuntimeError: If no engines available and cannot scale further
+    """
+    
+    async def release(engine: MatlabEngineWrapper) -> None
+    """
+    Return engine to available pool. Marks as IDLE and resets workspace.
+    
+    Parameters:
+        engine: Engine to return
+    """
+    
+    def get_status() -> dict
+    """
+    Get current pool status.
+    
+    Returns:
+        Dict with keys:
+        - available: int, number of available engines
+        - total: int, total engines (started + pending)
+        - busy: int, currently executing engines
+        - starting: int, engines in STARTING state
+        - capacity_utilization: float, 0.0-1.0
+    """
+    
+    async def run_health_checks() -> None
+    """
+    Check health of all idle engines, replace dead ones.
+    Called by background task every health_check_interval seconds.
+    """
 ```
-
-**Parameters:**
-- `config` (`PoolConfig`): Pool sizing and scaling configuration
-- `workspace_config` (`WorkspaceConfig`): MATLAB workspace setup (paths, startup code)
-
-**Methods:**
-
-##### `async def acquire() -> MatlabEngineWrapper`
-
-Acquire an engine from the pool, waiting if necessary.
-
-**Returns:** `MatlabEngineWrapper` — available MATLAB engine
-
-**Exceptions:**
-- Raises `TimeoutError` if no engine becomes available within queue timeout
-- Raises `RuntimeError` if pool is shut down
 
 **Example:**
 ```python
+from matlab_mcp.pool.manager import EnginePoolManager
+from matlab_mcp.config import PoolConfig
+
+config = PoolConfig(min_engines=2, max_engines=8)
+pool = EnginePoolManager(config)
+
 engine = await pool.acquire()
 try:
-    engine.eval("x = 1:10;")
+    result = await engine.execute("x = 1:10")
 finally:
     await pool.release(engine)
 ```
 
----
+### `MatlabEngineWrapper`
 
-##### `async def release(engine: MatlabEngineWrapper) -> None`
+Wraps a single MATLAB engine instance with lifecycle management.
 
-Release an engine back to the pool for reuse.
-
-**Parameters:**
-- `engine` (`MatlabEngineWrapper`): Engine to release
-
-**Exceptions:** None — failures to release are logged but not raised
+```python
+class MatlabEngineWrapper:
+    """Wraps MATLAB engine with state machine and lifecycle methods."""
+    
+    state: EngineState
+    engine_id: str
+    
+    async def start() -> None
+    """
+    Start the MATLAB engine process. Transitions STOPPED → STARTING → IDLE.
+    
+    Raises:
+        RuntimeError: If engine fails to start or already started
+    """
+    
+    async def stop() -> None
+    """Stop the engine. Transitions any state → STOPPED."""
+    
+    def is_alive() -> bool
+    """Check if engine process is still running."""
+    
+    async def execute(
+        code: str,
+        background: bool = False,
+        timeout: Optional[float] = None
+    ) -> Union[dict, Future]
+    """
+    Execute MATLAB code in this engine.
+    
+    Parameters:
+        code: MATLAB code string
+        background: If True, return Future immediately; if False, wait for completion
+        timeout: Max seconds to wait (ignored if background=True)
+    
+    Returns:
+        If background=False:
+            dict with keys: stdout, stderr, variables, error
+        If background=True:
+            concurrent.futures.Future that resolves to above dict
+    
+    Raises:
+        RuntimeError: If engine not in IDLE state
+        asyncio.TimeoutError: If timeout exceeded (sync only)
+    """
+    
+    async def health_check() -> bool
+    """
+    Simple health check via eval('1+1'). 
+    
+    Returns:
+        True if engine healthy, False if dead
+    """
+```
 
 **Example:**
 ```python
-await pool.release(engine)
+from matlab_mcp.pool.engine import MatlabEngineWrapper
+
+wrapper = MatlabEngineWrapper(engine_id="eng_1", config=config)
+await wrapper.start()
+
+result = await wrapper.execute("x = [1 2 3]; mean(x)")
+print(result["variables"]["x"])  # [1 2 3]
+
+await wrapper.stop()
 ```
 
 ---
 
-##### `def get_status() -> dict`
+## Jobs Module (`src/matlab_mcp/jobs/`)
 
-Get current pool status snapshot.
+### `JobExecutor`
 
-**Returns:**
-```python
-{
-    "total_engines": int,
-    "available": int,
-    "busy": int,
-    "max_engines": int,
-    "utilization_pct": float,  # (busy / total) * 100
-}
-```
-
-**Example:**
-```python
-status = pool.get_status()
-print(f"Pool: {status['available']}/{status['total_engines']} available")
-```
-
----
-
-##### `async def shutdown() -> None`
-
-Gracefully shut down all engines.
-
-**Behavior:**
-- Waits for all in-flight jobs to complete (up to `drain_timeout_seconds`)
-- Closes MATLAB engines
-- Clears internal state
-
-**Example:**
-```python
-await pool.shutdown()
-```
-
----
-
-### Job Execution Module (`src/matlab_mcp/jobs/executor.py`)
-
-#### Class: `JobExecutor`
-
-Orchestrates MATLAB job execution from request to result formatting.
+Orchestrates full lifecycle of code execution from submission through completion.
 
 ```python
 class JobExecutor:
-    def __init__(self, pool: EnginePoolManager, tracker: JobTracker, 
-                 config: AppConfig, collector: MetricsCollector | None = None) -> None
+    """Orchestrates code execution with hybrid sync/async semantics."""
+    
+    async def execute(
+        code: str,
+        session_id: str,
+        job_id: Optional[str] = None
+    ) -> dict
+    """
+    Execute MATLAB code synchronously (up to sync_timeout) or asynchronously.
+    
+    Parameters:
+        code: MATLAB code string (already security-validated)
+        session_id: Session for workspace isolation
+        job_id: Pre-assigned job ID (auto-generated if None)
+    
+    Returns:
+        dict with:
+        - job_id: str
+        - status: "pending" (async) or "completed" (sync)
+        - stdout: str (only if sync completed)
+        - stderr: str (only if sync completed)
+        - result: dict (only if sync completed)
+        - error: str (only if sync completed with error)
+    
+    Raises:
+        ValueError: If code fails security check
+        RuntimeError: If no engines available
+    """
 ```
-
-**Parameters:**
-- `pool` (`EnginePoolManager`): Engine pool to acquire from
-- `tracker` (`JobTracker`): Job tracking system
-- `config` (`AppConfig`): Complete application config
-- `collector` (`MetricsCollector | None`): Optional metrics collection (default: `None`)
-
-**Methods:**
-
-##### `async def execute(session_id: str, code: str, temp_dir: str | None = None) -> dict`
-
-Execute MATLAB code synchronously or asynchronously.
-
-**Parameters:**
-- `session_id` (`str`): Session identifier for workspace isolation
-- `code` (`str`): MATLAB code to execute
-- `temp_dir` (`str | None`): Temporary directory for workspace files; if `None`, job context not injected
-
-**Returns:**
-```python
-{
-    "status": "completed" | "running" | "error",
-    "output": str,  # stdout/stderr
-    "variables": dict[str, dict],  # {name: {type, size, value}}
-    "execution_time": float,  # seconds
-    "job_id": str,  # for async promotion
-    "figures": list[dict],  # Plotly JSON
-    "files": list[str],  # generated files
-}
-```
-
-**Behavior:**
-- Validates code via `SecurityValidator` — raises `BlockedFunctionError` if violations detected
-- Requests HITL approval if enabled
-- Acquires engine from pool
-- Injects job context (`__mcp_job_id__`, `__mcp_temp_dir__`)
-- Executes code with `sync_timeout` limit
-- If timeout exceeded, promotes to async background execution
-- Captures stdout/stderr and workspace variables
-- Converts figures to Plotly JSON
-- Returns formatted result
-
-**Exceptions:**
-- Raises `BlockedFunctionError` if code contains blocked functions and security is enabled
-- Raises `TimeoutError` if no engine available
-- Raises `RuntimeError` if pool is shut down
 
 **Example:**
 ```python
-result = await executor.execute(
-    session_id="user-123",
-    code="x = 1:10; y = sin(x);",
-    temp_dir="/tmp/session-user-123"
-)
-print(result["status"])  # "completed" or "running"
-print(result["variables"]["x"])  # {type: "double", size: [1, 10], value: ...}
+from matlab_mcp.jobs.executor import JobExecutor
+
+executor = JobExecutor(pool, tracker, security, config)
+
+result = await executor.execute("x = randn(1000000, 1000); mean(x)", "session_1")
+if result["status"] == "pending":
+    print(f"Job {result['job_id']} running asynchronously")
+else:
+    print(f"Result: {result['result']}")
 ```
 
----
+### `JobTracker`
 
-### Job Tracking Module (`src/matlab_mcp/jobs/tracker.py`)
-
-#### Class: `JobTracker`
-
-Tracks all MATLAB execution jobs (active and historical).
+Thread-safe registry of all jobs (active and historical).
 
 ```python
 class JobTracker:
-    def __init__(self) -> None
+    """Thread-safe job registry with CRUD operations."""
+    
+    def create_job(session_id: str) -> Job
+    """
+    Create a new job in PENDING state.
+    
+    Parameters:
+        session_id: Session that owns this job
+    
+    Returns:
+        Job instance with auto-generated UUID and timestamps
+    """
+    
+    def get_job(job_id: str) -> Optional[Job]
+    """Retrieve job by ID, or None if not found."""
+    
+    def list_jobs(session_id: str, limit: int = 100) -> list[Job]
+    """
+    List all jobs for a session, ordered by creation time (newest first).
+    
+    Parameters:
+        session_id: Filter by session
+        limit: Max results to return
+    """
+    
+    def prune() -> int
+    """
+    Remove completed jobs older than job_retention_hours.
+    
+    Returns:
+        Number of jobs pruned
+    """
 ```
-
-**Methods:**
-
-##### `def create_job(session_id: str, code: str) -> Job`
-
-Create a new job and add it to tracking.
-
-**Parameters:**
-- `session_id` (`str`): Session this job belongs to
-- `code` (`str`): MATLAB code for the job
-
-**Returns:** `Job` — newly created job object with auto-generated `job_id`
 
 **Example:**
 ```python
-job = tracker.create_job(session_id="user-123", code="x = 1:100000;")
-print(job.job_id)  # "abc123-def456-..."
+from matlab_mcp.jobs.tracker import JobTracker
+
+tracker = JobTracker(retention_hours=24)
+
+job = tracker.create_job("session_1")
+print(job.id)  # UUID
+print(job.status)  # JobStatus.PENDING
+
+job.mark_running()
+job.mark_completed({"result": 42})
+
+jobs = tracker.list_jobs("session_1")
 ```
 
----
+### `Job` (Dataclass)
 
-##### `def get_job(job_id: str) -> Job | None`
-
-Retrieve a job by ID.
-
-**Parameters:**
-- `job_id` (`str`): Job identifier
-
-**Returns:** `Job | None` — job object if found, else `None`
-
-**Example:**
-```python
-job = tracker.get_job("abc123-def456")
-if job:
-    print(f"Job status: {job.status}")
-```
-
----
-
-##### `def list_jobs(session_id: str) -> list[Job]`
-
-List all jobs in a session.
-
-**Parameters:**
-- `session_id` (`str`): Session identifier
-
-**Returns:** `list[Job]` — all jobs (active and completed) in the session
-
-**Example:**
-```python
-jobs = tracker.list_jobs("user-123")
-for job in jobs:
-    print(f"{job.job_id}: {job.status}")
-```
-
----
-
-##### `def prune(retention_seconds: int) -> int`
-
-Remove completed/failed jobs older than retention period.
-
-**Parameters:**
-- `retention_seconds` (`int`): Age threshold in seconds
-
-**Returns:** `int` — number of jobs removed
-
-**Example:**
-```python
-removed = tracker.prune(retention_seconds=86400)  # 24 hours
-print(f"Pruned {removed} old jobs")
-```
-
----
-
-#### Class: `Job`
-
-Represents a single MATLAB code execution job.
+Represents a single code execution request with full lifecycle state.
 
 ```python
+@dataclass
 class Job:
-    job_id: str
+    id: str  # UUID
     session_id: str
-    code: str
-    status: JobStatus  # PENDING | RUNNING | COMPLETED | FAILED | CANCELLED
-    engine_id: str | None
-    created_at: float
-    started_at: float | None
-    completed_at: float | None
-    result: dict | None
-    error: str | None
-```
-
-**Attributes:**
-- `job_id` (`str`): Unique job identifier (auto-generated UUID)
-- `session_id` (`str`): Session ID for workspace isolation
-- `code` (`str`): MATLAB code to execute
-- `status` (`JobStatus`): Current job status
-- `engine_id` (`str | None`): ID of engine running this job (if assigned)
-- `created_at` (`float`): Unix timestamp of creation
-- `started_at` (`float | None`): Unix timestamp of execution start
-- `completed_at` (`float | None`): Unix timestamp of completion
-- `result` (`dict | None`): Execution result (output, variables, figures)
-- `error` (`str | None`): Error message if failed
-
-**Methods:**
-
-##### `def mark_running(engine_id: str) -> None`
-
-Transition job to RUNNING state.
-
-##### `def mark_completed(result: dict) -> None`
-
-Transition job to COMPLETED state with result.
-
-##### `def mark_failed(error: str) -> None`
-
-Transition job to FAILED state with error message.
-
-##### `def elapsed_seconds() -> float`
-
-Calculate elapsed time in seconds (from creation to now or completion).
-
-**Example:**
-```python
-job.mark_running("engine-0")
-# ... code executes ...
-job.mark_completed({"output": "ans = 5050", "variables": {}})
-print(f"Elapsed: {job.elapsed_seconds()}s")
+    status: JobStatus  # PENDING, RUNNING, COMPLETED, FAILED, CANCELLED
+    created_at: float  # Unix timestamp
+    started_at: Optional[float] = None
+    finished_at: Optional[float] = None
+    error: Optional[str] = None
+    result: Optional[dict] = None
+    engine_id: Optional[str] = None
+    
+    def mark_running() -> None
+    """Transition PENDING → RUNNING, set started_at."""
+    
+    def mark_completed(result: dict) -> None
+    """Transition RUNNING → COMPLETED, set result and finished_at."""
+    
+    def mark_failed(error: str) -> None
+    """Transition RUNNING → FAILED, set error and finished_at."""
+    
+    def mark_cancelled() -> None
+    """Transition any → CANCELLED, set finished_at."""
+    
+    @property
+    def elapsed_seconds() -> float
+    """Seconds since creation (or duration if finished)."""
 ```
 
 ---
 
-### Session Management Module (`src/matlab_mcp/session/manager.py`)
+## Session Module (`src/matlab_mcp/session/`)
 
-#### Class: `SessionManager`
+### `SessionManager`
 
-Manages user sessions and workspace isolation.
+Manages user sessions with workspace isolation.
 
 ```python
 class SessionManager:
-    def __init__(self, config: SessionsConfig, executor: JobExecutor) -> None
+    """Manages per-user sessions with workspace isolation."""
+    
+    def create_session(session_id: str) -> Session
+    """
+    Create a new session with isolated temp directory.
+    
+    Parameters:
+        session_id: Unique session identifier
+    
+    Returns:
+        Session instance
+    
+    Raises:
+        RuntimeError: If session already exists or max_sessions exceeded
+    """
+    
+    def get_session(session_id: str) -> Optional[Session]
+    """Retrieve session by ID, or None if not found."""
+    
+    def destroy_session(session_id: str) -> None
+    """Destroy session and clean up temp directory."""
+    
+    async def cleanup_expired() -> int
+    """
+    Remove sessions idle longer than session_timeout.
+    
+    Returns:
+        Number of sessions destroyed
+    """
 ```
-
-**Parameters:**
-- `config` (`SessionsConfig`): Session limits and timeouts
-- `executor` (`JobExecutor`): Job executor (for cleanup callbacks)
-
-**Methods:**
-
-##### `def create_session(session_id: str | None = None) -> Session`
-
-Create a new session with optional explicit ID.
-
-**Parameters:**
-- `session_id` (`str | None`): Explicit session ID; if `None`, auto-generate UUID
-
-**Returns:** `Session` — newly created session
-
-**Exceptions:**
-- Raises `RuntimeError` if session count exceeds `max_sessions`
-- Raises `ValueError` if `session_id` already exists
 
 **Example:**
 ```python
-session = sessions.create_session()
-print(session.session_id)  # UUID or provided ID
-print(session.temp_dir)  # /tmp/matlab_mcp/session-<id>
+from matlab_mcp.session.manager import SessionManager
+from matlab_mcp.config import SessionConfig
+
+config = SessionConfig(session_timeout=3600)
+sessions = SessionManager(config)
+
+session = sessions.create_session("user_alice")
+print(session.temp_dir)  # /tmp/matlab_mcp/user_alice_<uuid>
+
+sessions.destroy_session("user_alice")
 ```
 
----
+### `Session` (Dataclass)
 
-##### `def get_session(session_id: str) -> Session | None`
-
-Retrieve a session by ID.
-
-**Parameters:**
-- `session_id` (`str`): Session identifier
-
-**Returns:** `Session | None` — session if found, else `None`
-
-**Example:**
-```python
-session = sessions.get_session("user-123")
-if session:
-    print(f"Workspace: {session.temp_dir}")
-```
-
----
-
-##### `def get_or_create_default() -> Session`
-
-Get or create a default session for single-user deployments.
-
-**Returns:** `Session` — default session (persistent across calls)
-
-**Example:**
-```python
-session = sessions.get_or_create_default()
-print(session.session_id)  # "default"
-```
-
----
-
-##### `async def cleanup_idle_sessions() -> int`
-
-Remove sessions idle longer than `session_timeout`.
-
-**Returns:** `int` — number of sessions cleaned up
-
-**Behavior:**
-- Skips sessions with active jobs
-- Removes temp directory
-- Updates internal tracking
-
-**Example:**
-```python
-cleaned = await sessions.cleanup_idle_sessions()
-print(f"Cleaned {cleaned} idle sessions")
-```
-
----
-
-#### Class: `Session`
-
-Represents a user session with workspace isolation.
+Represents a single user session.
 
 ```python
+@dataclass
 class Session:
-    session_id: str
-    temp_dir: str
-    created_at: float
-    last_active: float
-```
-
-**Attributes:**
-- `session_id` (`str`): Unique session identifier
-- `temp_dir` (`str`): Temporary directory for workspace files and uploads
-- `created_at` (`float`): Unix timestamp of creation
-- `last_active` (`float`): Unix timestamp of last activity
-
-**Methods:**
-
-##### `def idle_seconds() -> float`
-
-Calculate seconds since last activity.
-
-**Example:**
-```python
-if session.idle_seconds() > 3600:
-    print("Session idle for over 1 hour")
+    id: str  # Session identifier
+    temp_dir: str  # Path to session-specific temp directory
+    created_at: float  # Unix timestamp
+    last_active: float  # Unix timestamp (updated on each access)
+    
+    @property
+    def idle_seconds() -> float
+    """Seconds since last activity."""
 ```
 
 ---
 
-### Security Module (`src/matlab_mcp/security/validator.py`)
+## Security Module (`src/matlab_mcp/security/`)
 
-#### Class: `SecurityValidator`
+### `SecurityValidator`
 
-Validates MATLAB code and filenames against security policy.
+Validates MATLAB code against blocked functions and sanitizes filenames.
 
 ```python
 class SecurityValidator:
-    def __init__(self, config: SecurityConfig) -> None
+    """Validates MATLAB code and filenames against security policy."""
+    
+    def check_code(code: str) -> None
+    """
+    Validate MATLAB code for blocked functions.
+    
+    Parameters:
+        code: MATLAB code string
+    
+    Raises:
+        BlockedFunctionError: If blocked function detected
+    
+    Example:
+        >>> validator.check_code("x = system('ls')")
+        BlockedFunctionError: Blocked function 'system' at line 1
+    """
+    
+    def sanitize_filename(filename: str) -> str
+    """
+    Sanitize filename to prevent path traversal and invalid characters.
+    
+    Parameters:
+        filename: Original filename
+    
+    Returns:
+        Safe filename with invalid characters removed
+    
+    Raises:
+        ValueError: If filename contains path traversal or is empty after sanitization
+    
+    Example:
+        >>> validator.sanitize_filename("../../etc/passwd")
+        ValueError: Path traversal detected
+    """
 ```
 
-**Parameters:**
-- `config` (`SecurityConfig`): Blocked functions and upload limits
-
-**Methods:**
-
-##### `def check_code(code: str) -> None`
-
-Validate code against blocked functions and shell escapes.
-
-**Parameters:**
-- `code` (`str`): MATLAB code to validate
-
-**Exceptions:**
-- Raises `BlockedFunctionError` if code contains blocked functions or shell escapes (`!` or backticks)
-
-**Behavior:**
-- Strips string literals and comments to avoid false positives
-- Detects exact function name matches and shell escapes
-- Case-insensitive comparison
+**Blocked Functions (by default):**
+- `system`, `unix`, `dos` — shell execution
+- `eval`, `evalc` — dynamic code execution  
+- `feval` with string — dynamic function calls
+- Custom list configurable via SecurityConfig
 
 **Example:**
 ```python
+from matlab_mcp.security.validator import SecurityValidator
+from matlab_mcp.config import SecurityConfig
+
+config = SecurityConfig(blocked_functions=["system", "eval"])
+validator = SecurityValidator(config)
+
 try:
-    validator.check_code("x = 1:10;")  # OK
-    validator.check_code("system('ls');")  # Raises BlockedFunctionError
+    validator.check_code("x = system('pwd')")  # Raises
 except BlockedFunctionError as e:
-    print(f"Security violation: {e}")
+    print(f"Blocked: {e}")
+
+safe_file = validator.sanitize_filename("data_2024.csv")
 ```
 
 ---
 
-##### `def sanitize_filename(filename: str) -> str`
+## Authentication Module (`src/matlab_mcp/auth/`)
 
-Remove path traversal attempts and invalid characters from filenames.
+### `BearerAuthMiddleware`
 
-**Parameters:**
-- `filename` (`str`): Raw filename from user
+Pure-ASGI middleware that validates bearer tokens on HTTP requests.
 
-**Returns:** `str` — sanitized filename safe for filesystem operations
+```python
+class BearerAuthMiddleware:
+    """
+    HTTP middleware that validates Authorization: Bearer <token> headers.
+    
+    Bypasses auth for /health endpoint and OPTIONS pre-flight requests.
+    Returns HTTP 401 Unauthorized with WWW-Authenticate header on failure.
+    """
+    
+    def __init__(
+        self,
+        app: ASGI3App,
+        token: Optional[str] = None
+    ) -> None
+    """
+    Initialize middleware.
+    
+        Parameters:
+            app: ASGI application to wrap
+            token: Bearer token from MATLAB_MCP_AUTH_TOKEN env var (or None if auth disabled)
+        """
+    
+    async def __call__(self, scope: dict, receive, send) -> None
+    """
+    ASGI callable. Checks Authorization header before forwarding to wrapped app.
+        
+        Returns:
+            HTTP 401 if token present but missing/invalid header
+            HTTP 200 (via app) if token absent (auth disabled) or header matches
+        """
+```
 
-**Behavior:**
-- Removes `../`, `..\\`, and absolute paths
-- Removes null bytes and control characters
-- Replaces spaces with underscores (optional)
+**Configuration:**
+- Token read from `MATLAB_MCP_AUTH_TOKEN` environment variable at server startup
+- If not set, all requests accepted (no auth enforced)
 
 **Example:**
 ```python
-safe = validator.sanitize_filename("../../etc/passwd")
-print(safe)  # "etcpasswd" or similar
+import os
+from matlab_mcp.auth.middleware import BearerAuthMiddleware
 
-safe = validator.sanitize_filename("my data file.csv")
-print(safe)  # "my_data_file.csv"
+os.environ["MATLAB_MCP_AUTH_TOKEN"] = "abc123def456"
+
+middleware = BearerAuthMiddleware(app, token=os.environ.get("MATLAB_MCP_AUTH_TOKEN"))
+
+# Client request must include: Authorization: Bearer abc123def456
 ```
 
 ---
 
-#### Exception: `BlockedFunctionError`
+## Tools Module (`src/matlab_mcp/tools/`)
 
-Raised when code contains blocked functions.
+### Core Execution Tools
 
-```python
-class BlockedFunctionError(Exception):
-    def __init__(self, message: str, function_name: str) -> None
-```
+#### `execute_code_impl(code: str, show_figures: bool = True) -> dict`
 
-**Attributes:**
-- `message` (`str`): Human-readable error description
-- `function_name` (`str`): Name of the blocked function detected
-
-**Example:**
-```python
-try:
-    validator.check_code("system('rm -rf /');")
-except BlockedFunctionError as e:
-    print(f"Blocked: {e.function_name}")  # "system"
-```
-
----
-
-### Output Formatting Module (`src/matlab_mcp/output/formatter.py`)
-
-#### Class: `ResultFormatter`
-
-Formats MATLAB execution results into MCP-compatible responses.
-
-```python
-class ResultFormatter:
-    def __init__(self, config: OutputConfig) -> None
-```
+Execute MATLAB code and return results.
 
 **Parameters:**
-- `config` (`OutputConfig`): Output formatting preferences
-
-**Methods:**
-
-##### `def format_result(output: str, variables: dict[str, Any], figures: list[dict], files: list[str], error: str | None = None) -> dict`
-
-Build a complete MCP result response.
-
-**Parameters:**
-- `output` (`str`): Captured stdout/stderr from execution
-- `variables` (`dict[str, Any]`): Workspace variables as name→value dict
-- `figures` (`list[dict]`): Plotly JSON figure objects
-- `files` (`list[str]`): Filenames generated during execution
-- `error` (`str | None`): Error message if execution failed
+- `code` (str): MATLAB code to execute
+- `show_figures` (bool): Convert figures to Plotly JSON (default: True)
 
 **Returns:**
 ```python
 {
-    "status": "completed" | "error",
-    "output": str,  # possibly truncated with file ref
-    "variables": {
-        "name": {
-            "type": str,  # "double", "char", "logical", "struct", ...
-            "size": list[int],  # [rows, cols] or [1, 1] for scalars
-            "value": str | float | bool,  # human-readable
-        }
-    },
-    "figures": [dict],  # Plotly JSON
-    "files": [str],  # generated filenames
-    "execution_time": float,  # seconds
-    "error": str | None,  # if error occurred
+    "job_id": str,  # Unique job identifier
+    "status": "completed" | "pending",
+    "stdout": str,  # Captured output (sync only)
+    "variables": dict,  # Workspace variables (sync only)
+    "figures": list[dict],  # Plotly figures (sync only, if show_figures=True)
+    "error": str,  # Error message (if failed)
+}
+```
+
+**Raises:**
+- `BlockedFunctionError`: If code contains blocked functions
+- `RuntimeError`: If no engines available
+
+**Example (Sync):**
+```python
+result = await execute_code_impl("x = 1:10; mean(x)", show_figures=False)
+print(result)
+# {
+#   "job_id": "550e8400-e29b-41d4-a716-446655440000",
+#   "status": "completed",
+#   "stdout": "ans = 5.5000\n",
+#   "variables": {"x": [1, 2, ..., 10], "ans": 5.5},
+# }
+```
+
+**Example (Async):**
+```python
+# Long-running job
+result = await execute_code_impl("eig(randn(5000))", show_figures=False)
+print(result["status"])  # "pending"
+print(result["job_id"])  # UUID — use to poll get_job_status_impl
+```
+
+#### `check_code_impl(code: str) -> dict`
+
+Check MATLAB code for style issues and warnings via `checkcode()`.
+
+**Parameters:**
+- `code` (str): MATLAB code to check
+
+**Returns:**
+```python
+{
+    "issues": list[dict],  # Each: {line, column, message, id, severity}
+    "error_count": int,
+    "warning_count": int,
 }
 ```
 
 **Example:**
 ```python
-result = formatter.format_result(
-    output="ans = 55\n",
-    variables={"x": [1, 2,
+result = await check_code_impl("x=1+2")
+print(result)
+# {
+#   "issues": [{"line": 1, "severity": "warning", "message": "Missing space around operator"}],
+#   "error_count": 0,
+#   "warning_count": 1,
+# }
+```
+
+#### `get_workspace_impl() -> dict`
+
+List all variables in the current session's workspace.
+
+**Returns:**
+```python
+{
+    "variables": list[dict],  # Each: {name, type, size, value (truncated)}
+}
+```
+
+**Example:**
+```python
+result = await get_workspace_impl()
+print(result)
+# {
+#   "variables": [
+#     {"name": "x", "type": "double", "size": "1x10", "value": "[1 2 3 ...]"},
+#     {"name": "myFunc", "type": "function_handle", "size": "1x1", "value": "@myFunc"},
+#   ]
+# }
+```
+
+### File Operations Tools
+
+#### `upload_data_impl(filename: str, data_base64: str) -> dict`
+
+Upload a file to the session's temp directory.
+
+**Parameters:**
+- `filename` (str): Target filename (sanitized)
+- `data_base64` (str): Base64-encoded file content
+
+**Returns:**
+```python
+{
+    "filename": str,
+    "size_bytes": int,
+    "path": str,  # Full path in session temp directory
+}
+```
+
+**Raises:**
+- `ValueError`: If filename invalid (path traversal, bad chars) or exceeds size limit
+
+**Example:**
+```python
+import base64
+
+data = base64.b64encode(b"x,y\n1,2\n3,4").decode()
+result = await upload_data_impl("data.csv", data)
+print(result)
+# {
+#   "filename": "data.csv",
+#   "size_bytes": 16,
+#   "path": "/tmp/matlab_mcp/session_1/data.csv",
+# }
+```
+
+#### `delete_file_impl(filename: str) -> dict`
+
+Delete a file from the session's temp directory.
+
+**Parameters:**
+- `filename` (str): File to delete (relative to session temp dir)
+
+**Returns:**
+```python
+{
+    "filename": str,
+    "deleted": bool,
+}
+```
+
+**Example:**
+```python
+result = await delete_file_impl("data.csv")
+print(result)
+# {"filename": "data.csv", "deleted": True}
+```
+
+#### `list_files_impl() -> dict`
+
+List all files in the session's temp directory.
+
+**Returns:**
+```python
+{
+    "files": list[dict],  # Each: {name, size_bytes, modified}
+    "total_size_bytes": int,
+}
+```
+
+#### `read_script_impl(filename: str) -> dict`
+
+Read a `.m` MATLAB script file from the session directory.
+
+**Parameters:**
+- `filename` (str): Script filename
+
+**Returns:**
+```python
+{
+    "filename": str,
+    "content": str,
+    "lines": int,
+}
+```
+
+#### `read_image_impl(filename: str) -> dict`
+
+Read an image file and return as base64 PNG.
+
+**Parameters:**
+- `filename` (str): Image filename (supported: PNG, JPEG, GIF, etc.)
+
+**Returns:**
+```python
+{
+    "filename": str,
+    "mime_type": "image/png" | "image/jpeg",
+    "data_base64": str,
+    "width": int,
+    "height": int,
+    "thumbnail_base64": str,  # Resized to max 200px width
+}
+```
+
+#### `read_data_impl(filename: str) -> dict`
+
+Read structured data files (`.mat`, `.csv`, `.xlsx`, `.json`).
+
+**Parameters:**
+- `filename` (str): Data file path
+
+**Returns:**
+```python
+{
+    "filename": str,
+    "format": "mat" | "csv" | "json" | "xlsx",
+    "data": dict | list,  # Format-dependent
+}
+```
+
+### Job Management Tools
+
+#### `get_job_status_impl(job_id: str) -> dict`
+
+Check status of an async job.
+
+**Parameters:**
+- `job_id` (str): UUID from async execute_code_impl call
+
+**Returns:**
+```python
+{
+    "job_id": str,
+    "status": "pending" | "running" | "completed" | "failed" | "cancelled",
+    "progress": Optional[dict],  # {percentage: float, message: str} if job running
+    "elapsed_seconds": float,
+}
+```
+
+#### `get_job_result_impl(job_id: str) -> dict`
+
+Retrieve full results of a completed job.
+
+**Parameters:**
+- `job_id` (str): UUID
+
+**Returns:**
+```python
+{
+    "job_id": str,
+    "status": "completed" | "failed",
+    "stdout": str,
+    "stderr": str,
+    "variables": dict,
+    "figures": list[dict],  # Plotly JSON
+    "error": Optional[str],
+}
+```
+
+#### `cancel_job_impl(job_id: str) -> dict`
+
+Cancel a pending or running job.
+
+**Parameters:**
+- `job_id` (str): UUID
+
+**Returns:**
+```python
+{
+    "job_id": str,
+    "cancelled": bool,
+}
+```
+
+#### `list_jobs_impl(limit: int = 50) -> dict`
+
+List jobs for the current session.
+
+**Parameters:**
+- `limit` (int): Max results
+
+**Returns:**
+```python
+{
+    "jobs": list[dict],  # Each: {id, status, created_at, elapsed_seconds}
+    "total": int,
+}
+```
+
+### Discovery Tools
+
+#### `list_toolboxes_impl() -> dict`
+
+List installed MATLAB toolboxes via `ver()`.
+
+**Returns:**
+```python
+{
+    "toolboxes": list[dict],  # Each: {name, version, release}
+    "matlab_version": str,
+}
+```
+
+#### `list_functions_impl(toolbox_name: str) -> dict`
+
+List functions in a toolbox via `help()`.
+
+**Parameters:**
+- `toolbox_name` (str): Toolbox name (e.g., "Symbolic Math Toolbox")
+
+**Returns:**
+```python
+{
+    "toolbox": str,
+    "functions": list[str],
+}
+```
+
+#### `get_help_impl(function_name: str) -> dict`
+
+Get help text for a MATLAB function.
+
+**Parameters:**
+- `function_name` (str): Function name (sanitized)
+
+**Returns:**
+```python
+{
+    "function": str,
+    "help_text": str,
+}
+```
+
+### Admin Tools
+
+#### `get_pool_status_impl() -> dict`
+
+Get engine pool status and utilization metrics.
+
+**Returns:**
+```python
+{
+    "available": int,  # Idle engines
+    "total": int,  # Total started engines
+    "busy": int,  # Currently executing
+    "capacity_utilization": float,  # 0.0-1.0
+    "min_engines": int,
+    "max_engines": int,
+}
+```
+
+### Monitoring Tools
+
+#### `get_server_metrics_impl() -> dict`
+
+Get current server metrics snapshot.
+
+**Returns:**
+```python
+{
+    "timestamp": float,  # Unix timestamp
+    "pool": dict,  # Engine pool status
+    "jobs": dict,  # Completed, failed, cancelled counts
+    "execution_time_p50": float,  # Median execution time (seconds)
+    "execution_time_p95": float,
+    "sessions": dict,  # Active session count
+    "system": dict,  # CPU, memory usage
+}
+```
+
+#### `get_server_health_impl() -> dict`
+
+Evaluate server health status.
+
+**Returns:**
+```python
+{
+    "status": "healthy" | "degraded" | "unhealthy",
+    "uptime_seconds": float,
+    "issues": list[str],  # Descriptive issues if degraded
+    "active_jobs": int,
+    "active_sessions": int,
+    "engines": dict,  # Available, total, busy
+}
+```
+
+#### `get_error_log_impl(hours: int = 24) -> dict`
+
+Get recent error events from monitoring store.
+
+**Parameters:**
+- `hours` (int): Look back period
+
+**Returns:**
+```python
+{
+    "events": list[dict],  # Each: {timestamp, type, message, count}
+    "total_errors": int,
+    "period_hours": int,
+}
+```
+
+### Custom Tools
+
+#### `load_custom_tools(config_path: str) -> list[dict]`
+
+Load custom tool definitions from YAML file.
+
+**Parameters:**
+- `config

@@ -1,27 +1,42 @@
 # Troubleshooting
 
-## Common Issues
+Welcome to the MATLAB MCP Server troubleshooting guide. This page helps you diagnose and resolve common issues.
 
-### Installation & Setup
+## Quick Navigation
 
-#### MATLAB Engine API Not Found
+- [Installation & Setup](#installation--setup)
+- [Runtime Errors](#runtime-errors)
+- [Connection Issues](#connection-issues)
+- [Configuration Problems](#configuration-problems)
+- [Networking & Security](#networking--security)
+- [Debugging & Diagnostics](#debugging--diagnostics)
+- [Still Stuck?](#still-stuck)
 
-**Symptom:** `ModuleNotFoundError: No module named 'matlab'` or `ImportError: No module named matlab.engine`
+---
 
-**Likely causes:**
+## Installation & Setup
+
+### MATLAB Engine API Not Found
+
+**Symptoms:**
+- `ModuleNotFoundError: No module named 'matlab'`
+- `ImportError: matlab.engine not found`
+- Server fails to start with message about MATLAB installation
+
+**Likely Causes:**
 - MATLAB Engine API for Python is not installed
-- Wrong Python version (Engine API requires Python 3.8+)
-- Multiple Python installations; package installed in wrong version
+- Wrong MATLAB version (server requires R2022b or later)
+- Python path doesn't include MATLAB installation
 
-**Solution:**
+**Solutions:**
 
 1. **Verify MATLAB is installed:**
    ```bash
-   matlab -version
+   which matlab  # macOS/Linux
+   where matlab  # Windows
    ```
-   Requires MATLAB R2022b or later.
 
-2. **Install the Engine API for your MATLAB version:**
+2. **Install the MATLAB Engine API:**
    
    **macOS:**
    ```bash
@@ -41,662 +56,806 @@
    pip install .
    ```
 
-3. **Verify installation:**
+3. **Verify installation succeeded:**
    ```bash
-   python -c "import matlab.engine; print('OK')"
+   python -c "import matlab.engine; print('✓ MATLAB Engine API installed')"
    ```
 
----
+4. **Check MATLAB version:**
+   ```bash
+   matlab -r "version; exit"
+   ```
+   Must be R2022b or later.
 
-#### Python Version Mismatch
+5. **Set MATLAB root explicitly** (if auto-detection fails):
+   ```yaml
+   # config.yaml
+   pool:
+     matlab_root: "/Applications/MATLAB_R2024a.app"  # macOS
+     # matlab_root: "C:\\Program Files\\MATLAB\\R2024a"  # Windows
+   ```
+   Or via environment variable:
+   ```bash
+   export MATLAB_MCP_POOL_MATLAB_ROOT=/Applications/MATLAB_R2024a.app
+   ```
 
-**Symptom:** `ImportError: Python version not supported` when installing MATLAB Engine API
+### Python Version Incompatibility
 
-**Likely cause:** Your Python version doesn't match the MATLAB Engine API requirement (3.8–3.12 depending on MATLAB version)
+**Symptoms:**
+- `ERROR: Package requires Python >=3.10`
+- Cryptic import errors or syntax errors on startup
 
-**Solution:**
+**Solutions:**
 
 1. **Check your Python version:**
    ```bash
    python --version
    ```
 
-2. **For MATLAB R2024a+**, use Python 3.10–3.12
-3. **For MATLAB R2023a–R2023b**, use Python 3.8–3.11
-4. **Create a virtual environment with the correct version:**
+2. **Install Python 3.10 or later:**
+   - [Official Python.org downloads](https://www.python.org/downloads/)
+   - macOS: `brew install python@3.12`
+   - Ubuntu: `sudo apt-get install python3.12`
+   - Windows: Use the official installer (don't forget to add to PATH)
+
+3. **Use a virtual environment with the correct version:**
    ```bash
-   python3.10 -m venv venv
+   python3.12 -m venv venv
    source venv/bin/activate  # macOS/Linux
-   # or
-   venv\Scripts\activate  # Windows
+   # or: venv\Scripts\activate  # Windows
+   pip install matlab-mcp-python
+   ```
+
+### Package Installation Fails
+
+**Symptoms:**
+- `pip install matlab-mcp-python` fails with network or compilation errors
+- Wheel build fails with C extension errors
+
+**Likely Causes:**
+- Network connectivity issues
+- Missing build tools (on Windows or Linux)
+- Conflicting dependency versions
+
+**Solutions:**
+
+1. **Retry with verbose output:**
+   ```bash
+   pip install -v matlab-mcp-python
+   ```
+
+2. **Upgrade pip, setuptools, and wheel:**
+   ```bash
+   pip install --upgrade pip setuptools wheel
+   pip install matlab-mcp-python
+   ```
+
+3. **Install from source (offline):**
+   ```bash
+   git clone https://github.com/HanSur94/matlab-mcp-server-python.git
+   cd matlab-mcp-server-python
+   pip install -e .
+   ```
+
+4. **Use conda** (often more reliable for dependencies):
+   ```bash
+   conda env create -f environment.yml
+   conda activate matlab-mcp
    ```
 
 ---
 
-#### matlab-mcp Command Not Found
+## Runtime Errors
 
-**Symptom:** `command not found: matlab-mcp` after installation
+### MATLAB Engine Startup Timeout
 
-**Likely causes:**
-- Virtual environment not activated
-- Installation failed silently
-- Scripts directory not on PATH
+**Symptoms:**
+- `Engine start timeout after Xs`
+- Server starts but hangs indefinitely
+- Only affects first request
 
-**Solution:**
-
-1. **If using virtual environment, activate it:**
-   ```bash
-   source venv/bin/activate  # macOS/Linux
-   # or
-   venv\Scripts\activate  # Windows
-   ```
-
-2. **Reinstall the package:**
-   ```bash
-   pip install --force-reinstall matlab-mcp-python
-   ```
-
-3. **Verify installation:**
-   ```bash
-   pip show matlab-mcp-python
-   ```
-
-4. **Run with explicit Python module:**
-   ```bash
-   python -m matlab_mcp.server
-   ```
-
----
-
-### Runtime Issues
-
-#### MATLAB Engine Start Timeout
-
-**Symptom:** `Engine start timeout after XXs` or `Failed to start MATLAB engine`
-
-**Likely causes:**
-- MATLAB startup is slow (first-time or on network drives)
-- Insufficient system resources (RAM, CPU)
+**Likely Causes:**
+- MATLAB is slow to initialize (especially on older hardware)
 - MATLAB license server is unreachable
-- Path to MATLAB is wrong
+- MATLAB is hung or locked by another process
 
-**Solution:**
+**Solutions:**
 
-1. **Increase engine start timeout:**
+1. **Increase the startup timeout:**
+   ```yaml
+   # config.yaml
+   pool:
+     engine_start_timeout: 300  # 5 minutes (default is 60)
+   ```
+   Or via environment variable:
+   ```bash
+   export MATLAB_MCP_POOL_ENGINE_START_TIMEOUT=300
+   ```
+
+2. **Verify MATLAB can start manually:**
+   ```bash
+   matlab -r "disp('MATLAB started'); exit"
+   ```
+
+3. **Check MATLAB license:**
+   ```bash
+   matlab -r "license('test','Symbolic_Math_Toolbox'); exit"
+   ```
+
+4. **Kill hung MATLAB processes:**
+   ```bash
+   pkill -f "MATLAB"  # macOS/Linux
+   taskkill /F /IM MATLAB.exe  # Windows
+   ```
+
+5. **Check disk space:**
+   ```bash
+   df -h  # macOS/Linux
+   # Windows: Right-click drive → Properties
+   ```
+   MATLAB needs free space for temp files.
+
+### Max Engine Limit Exceeded (macOS)
+
+**Symptoms:**
+- Warning: `Too many MATLAB engines requested. macOS limit is ~4 concurrent`
+- Jobs fail with "insufficient engines available"
+
+**Explanation:**
+- macOS has a hard limit of ~4 simultaneous MATLAB engines due to OS constraints
+- This is a platform limitation, not a bug
+
+**Solutions:**
+
+1. **Set max engines to 4:**
+   ```yaml
+   # config.yaml
+   pool:
+     min_engines: 2
+     max_engines: 4  # macOS limit
+   ```
+
+2. **Reduce concurrent load:**
+   - Encourage long-running jobs to use async execution (`mcp_progress()`)
+   - Configure session timeouts to free resources: `sessions.idle_timeout: 300`
+
+3. **Consider Linux deployment** for higher parallelism
+
+### Out of Memory Error
+
+**Symptoms:**
+- `MemoryError` or `Java heap out of memory`
+- `Killed: 9` (OOM killer on Linux)
+- Performance suddenly drops
+
+**Likely Causes:**
+- Large variable assignments in MATLAB workspace
+- Memory leak in long-running jobs
+- Too many concurrent engines for available RAM
+
+**Solutions:**
+
+1. **Monitor memory usage:**
+   ```bash
+   # During server operation, in another terminal:
+   top -p $(pgrep -f "matlab")  # macOS/Linux
+   # or Task Manager on Windows
+   ```
+
+2. **Reduce max engines:**
    ```yaml
    pool:
-     engine_start_timeout: 300  # 5 minutes instead of default 120
+     max_engines: 4  # Reduce from default 10
    ```
 
-2. **Verify MATLAB is accessible:**
-   ```bash
-   matlab -version
-   ```
-
-3. **On macOS, check for license issues:**
-   ```bash
-   /Applications/MATLAB_R2024a.app/bin/matlab -nodisplay -c "exit"
-   ```
-
-4. **Specify explicit MATLAB root (if auto-detection fails):**
+3. **Reduce max sessions:**
    ```yaml
-   pool:
-     matlab_root: "/Applications/MATLAB_R2024a.app"  # macOS
-     # or
-     # matlab_root: "C:\\Program Files\\MATLAB\\R2024a"  # Windows
+   sessions:
+     max_sessions: 5  # Fewer concurrent users
    ```
 
-5. **Check system resources:**
-   - Each MATLAB engine uses ~500MB–1GB RAM
-   - Set `min_engines` lower if memory-constrained:
-     ```yaml
-     pool:
-       min_engines: 1
-       max_engines: 4
-     ```
-
----
-
-#### "Max Engines Exceeded" Warning on macOS
-
-**Symptom:** Warning message about MATLAB engine limits during pool startup
-
-**Likely cause:** MATLAB on macOS has a built-in limit of ~4 concurrent engine instances
-
-**Solution:**
-
-Set `max_engines` to match MATLAB's limit:
-```yaml
-pool:
-  max_engines: 4  # Hard limit on macOS
-```
-
----
-
-#### Network-Mapped Drive Hangs
-
-**Symptom:** MATLAB engine startup hangs when config or temp directories are on network drives
-
-**Likely cause:** MATLAB engine checks paths synchronously during startup
-
-**Solution:**
-
-1. **Use local directories:**
+4. **Enable workspace clearing between jobs:**
    ```yaml
    execution:
-     workspace_isolation: true
-     # Ensure temp directories are on local disk
+     clear_workspace_after_job: true
    ```
 
-2. **Set explicit local temp root:**
+5. **Increase system swap** (last resort):
    ```bash
-   export MATLAB_MCP_TEMP_ROOT=/local/tmp  # Local filesystem only
-   ```
-
-3. **Disable workspace isolation (if appropriate):**
-   ```yaml
-   execution:
-     workspace_isolation: false
+   # Linux only
+   sudo fallocate -l 4G /swapfile
+   sudo chmod 600 /swapfile
+   sudo mkswap /swapfile
+   sudo swapon /swapfile
    ```
 
 ---
 
-### Configuration Issues
+## Connection Issues
 
-#### Config File Not Found
+### Client Can't Connect (stdio transport)
 
-**Symptom:** `Config file not found` or server uses defaults silently
+**Symptoms:**
+- Client says "connection refused" or "no server running"
+- `matlab-mcp` starts but client sees nothing
+- Claude Desktop says "Tool use requires connection"
 
-**Likely causes:**
-- Path is relative; server running from different directory
-- File was deleted or moved
-- Wrong filename
+**Likely Causes:**
+- Server crashed silently (no MATLAB engine)
+- Server started but not in stdio mode
+- Another process using stdio
 
-**Solution:**
+**Solutions:**
 
-1. **Use absolute path:**
+1. **Verify server is running:**
    ```bash
-   matlab-mcp --config /absolute/path/to/config.yaml
+   matlab-mcp &
+   # Should print banner and wait for input
    ```
 
-2. **Or use environment variable:**
+2. **Check MATLAB Engine API:**
    ```bash
-   export MATLAB_MCP_CONFIG=/path/to/config.yaml
-   matlab-mcp
+   python -c "import matlab.engine; print(matlab.engine.find_matlab())"
    ```
 
-3. **Verify config file exists:**
+3. **Run with verbose logging:**
    ```bash
-   ls -la config.yaml  # macOS/Linux
+   MATLAB_MCP_SERVER_LOG_LEVEL=debug matlab-mcp
+   ```
+
+4. **Use SSE transport instead** (if stdio fails):
+   ```bash
+   matlab-mcp --transport sse
+   # Now connect client to http://localhost:8765/sse
+   ```
+
+### HTTP/SSE Connection Refused
+
+**Symptoms:**
+- `Connection refused` when accessing `http://localhost:8765/sse`
+- `ERR_CONNECTION_REFUSED` in browser
+- Client times out
+
+**Likely Causes:**
+- Server not started with `--transport sse`
+- Firewall blocking port 8765
+- Wrong host/port configuration
+- Server crashed on startup
+
+**Solutions:**
+
+1. **Verify server is running:**
+   ```bash
+   matlab-mcp --transport sse
+   # Look for "SSE endpoint available at http://localhost:8765/sse"
+   ```
+
+2. **Check the port is listening:**
+   ```bash
+   netstat -tuln | grep 8765  # macOS/Linux
+   netstat -ano | findstr :8765  # Windows
+   ```
+
+3. **Try localhost vs 127.0.0.1:**
+   ```bash
+   curl -i http://127.0.0.1:8765/health
+   # Should return 200 OK
+   ```
+
+4. **Disable firewall temporarily** to test:
+   ```bash
+   # macOS
+   sudo /usr/libexec/ApplicationFirewall/socketfilterfw -setglobalstate off
+   
+   # Linux (ufw)
+   sudo ufw disable
+   
+   # Windows: Disable Windows Defender Firewall temporarily
+   ```
+
+5. **Check logs:**
+   ```bash
+   tail -f server.log  # If logging to file
+   ```
+
+### Bearer Token Authentication Fails
+
+**Symptoms:**
+- `HTTP 401 Unauthorized` on every request
+- `WWW-Authenticate: Bearer realm="MATLAB MCP Server"`
+- Client says "Invalid token"
+
+**Likely Causes:**
+- Token not set in environment variable
+- Token format incorrect
+- Typo in bearer token header
+- Server restarted with different token
+
+**Solutions:**
+
+1. **Generate a valid token:**
+   ```bash
+   matlab-mcp --generate-token
+   # Outputs: 64-char hex token + env var snippets
+   ```
+
+2. **Set the token before starting server:**
+   ```bash
+   export MATLAB_MCP_AUTH_TOKEN="<64-char-hex-token-from-above>"
+   matlab-mcp --transport sse
+   ```
+
+3. **Verify token is set:**
+   ```bash
+   echo $MATLAB_MCP_AUTH_TOKEN  # Should print the token
+   ```
+
+4. **Test with curl:**
+   ```bash
+   curl -H "Authorization: Bearer $MATLAB_MCP_AUTH_TOKEN" \
+        http://localhost:8765/health
+   # Should return 200 OK, not 401
+   ```
+
+5. **Check token has not changed:**
+   - If server was restarted, the token must match the client's environment
+   - Tokens don't persist across sessions; store in `.env` file or GitHub secret
+
+### Remote Client Connection Timeout
+
+**Symptoms:**
+- Client can reach server (IP/port is open)
+- Connection starts but hangs or times out
+- No error message, just waits forever
+
+**Likely Causes:**
+- Network latency or packet loss
+- Firewall blocking MCP handshake
+- Server is overloaded
+- Wrong transport or endpoint
+
+**Solutions:**
+
+1. **Test basic connectivity:**
+   ```bash
+   ping <server-ip>  # Should see replies
+   ```
+
+2. **Test HTTP endpoint:**
+   ```bash
+   curl -v http://<server-ip>:8765/health
+   # Should return 200 OK quickly
+   ```
+
+3. **Check network MTU** (if very slow):
+   ```bash
+   # Linux/macOS
+   ping -D -s 1472 <server-ip>  # Test MTU
+   ```
+
+4. **Reduce request timeout on client:**
+   - Some agents have connection timeouts (30-60s default)
+   - Ensure server responds within client timeout
+
+---
+
+## Configuration Problems
+
+### Config File Not Found
+
+**Symptoms:**
+- Warning: `Config file not found: ./config.yaml, using defaults`
+- Server starts with defaults instead of custom config
+
+**Likely Causes:**
+- File not in current working directory
+- Typo in filename
+- File permissions issue
+
+**Solutions:**
+
+1. **Create config file:**
+   ```bash
+   cp examples/config_minimal.yaml config.yaml
    # or
-   dir config.yaml    # Windows
+   matlab-mcp --help  # Shows default config
    ```
 
----
+2. **Specify config path:**
+   ```bash
+   matlab-mcp --config /path/to/config.yaml
+   ```
 
-#### Invalid YAML Syntax
+3. **Check current directory:**
+   ```bash
+   pwd  # Print working directory
+   ls -la config.yaml  # Verify file exists and is readable
+   ```
 
-**Symptom:** `Error loading config` or cryptic YAML parsing error
+4. **Check file permissions:**
+   ```bash
+   chmod 644 config.yaml  # Make readable by server process
+   ```
 
-**Likely cause:** YAML syntax error (bad indentation, unclosed quotes, missing colons)
+### YAML Parse Error
 
-**Solution:**
+**Symptoms:**
+- `yaml.YAMLError: mapping values are not allowed here`
+- `yaml.scanner.ScannerError: expected <block end>`
+- Invalid YAML syntax error with line number
+
+**Likely Causes:**
+- Tabs instead of spaces (YAML requires spaces)
+- Quote mismatch
+- Invalid indentation
+- Special characters not escaped
+
+**Solutions:**
 
 1. **Validate YAML syntax:**
    ```bash
    python -c "import yaml; yaml.safe_load(open('config.yaml'))"
+   # If no error, YAML is valid
    ```
 
-2. **Common mistakes:**
-   - Tabs instead of spaces (YAML requires spaces)
-   - Unclosed quotes: `transport: 'stdio` (missing closing quote)
-   - Wrong nesting: `pool: min_engines: 2` (should be indented)
+2. **Use an online validator:**
+   - [yamllint.com](https://www.yamllint.com/)
+   - Paste your config.yaml to check syntax
 
-3. **Use a YAML linter:**
-   ```bash
-   pip install yamllint
-   yamllint config.yaml
-   ```
+3. **Fix common issues:**
+   - Replace tabs with spaces (Python style)
+   - Quote strings with special characters: `"value: 123"`
+   - Check indentation is consistent (2 or 4 spaces)
 
----
-
-#### Environment Variable Override Not Working
-
-**Symptom:** Setting `MATLAB_MCP_*` env var has no effect
-
-**Likely cause:** Variable name is wrong or not prefixed correctly
-
-**Solution:**
-
-1. **Use correct prefix: `MATLAB_MCP_`**
-   ```bash
-   # Correct:
-   export MATLAB_MCP_POOL_MAX_ENGINES=20
-   
-   # Wrong:
-   export POOL_MAX_ENGINES=20  # Missing MATLAB_MCP_
-   ```
-
-2. **Nested config uses underscores:**
-   ```bash
-   # For config.pool.max_engines:
-   export MATLAB_MCP_POOL_MAX_ENGINES=20
-   
-   # For config.server.transport:
-   export MATLAB_MCP_SERVER_TRANSPORT=sse
-   ```
-
-3. **Verify the variable is set:**
-   ```bash
-   env | grep MATLAB_MCP
-   ```
-
-4. **Check value is loaded:**
-   ```bash
-   matlab-mcp --help  # Shows effective config
-   ```
-
----
-
-### Connection & Authentication
-
-#### Bearer Token Not Recognized
-
-**Symptom:** `401 Unauthorized` when connecting via HTTP/SSE with token
-
-**Likely causes:**
-- Token not set in environment variable `MATLAB_MCP_AUTH_TOKEN`
-- Token value doesn't match what server is using
-- Authorization header format is wrong
-
-**Solution:**
-
-1. **Generate a token:**
-   ```bash
-   matlab-mcp --generate-token
-   ```
-   Output shows environment variable to set.
-
-2. **Set the token in your environment:**
-   ```bash
-   # macOS/Linux:
-   export MATLAB_MCP_AUTH_TOKEN=abc123...
-   
-   # Windows cmd:
-   set MATLAB_MCP_AUTH_TOKEN=abc123...
-   
-   # Windows PowerShell:
-   $env:MATLAB_MCP_AUTH_TOKEN='abc123...'
-   ```
-
-3. **Verify server is configured for auth:**
-   Check startup logs for "HTTP endpoint" or "auth token" messages
-
-4. **Include token in HTTP client request:**
-   ```bash
-   curl -H "Authorization: Bearer abc123..." http://localhost:8765/health
-   ```
-
----
-
-#### Windows Firewall Blocks Connection
-
-**Symptom:** Client can't connect from another machine; works on localhost
-
-**Likely causes:**
-- Server bound to `0.0.0.0` and Windows Firewall blocked inbound
-- Server bound to `127.0.0.1` (loopback only, not accessible from other machines)
-
-**Solution:**
-
-1. **For local-only (development):**
-   Default `host: 127.0.0.1` is safe and works locally
-
-2. **For remote access:**
+4. **Example valid config:**
    ```yaml
    server:
-     host: "0.0.0.0"  # Listen on all interfaces
+     transport: "stdio"
+     log_level: "info"
+   
+   pool:
+     min_engines: 2
+     max_engines: 10
    ```
-   Then add Windows Firewall rule (no admin needed on Windows 10+):
-   - Settings → Privacy & Security → Windows Defender Firewall → Allow an app through firewall
-   - Add `python.exe` for your Python installation, or port 8765
 
-3. **Or use a reverse proxy** (recommended for production):
-   Run server on `127.0.0.1:8765` locally, reverse-proxy from external IP via nginx/Cloudflare
+### Environment Variable Override Not Working
 
----
+**Symptoms:**
+- Set `MATLAB_MCP_POOL_MAX_ENGINES=5` but server uses default (10)
+- Environment variables seem to be ignored
 
-#### SSE Transport Deprecated Warning
+**Likely Causes:**
+- Variable name typo
+- Variable not exported
+- Config file override takes precedence
 
-**Symptom:** Startup message warns "SSE transport is deprecated"
+**Solutions:**
 
-**Explanation:** SSE (Server-Sent Events) is older and slower than streamable HTTP. It's kept for backward compatibility but not recommended for new deployments.
+1. **Verify variable is set:**
+   ```bash
+   echo $MATLAB_MCP_POOL_MAX_ENGINES
+   # Should print: 5
+   ```
 
-**Solution:**
+2. **Export the variable** (if not already exported):
+   ```bash
+   export MATLAB_MCP_POOL_MAX_ENGINES=5
+   matlab-mcp
+   ```
 
-Migrate to `streamablehttp` transport:
-```yaml
-server:
-  transport: streamablehttp  # Preferred for new deployments
-```
+3. **Check the prefix:** Must be `MATLAB_MCP_` followed by section and key in uppercase with underscores:
+   ```bash
+   # Correct:
+   export MATLAB_MCP_POOL_MAX_ENGINES=5
+   export MATLAB_MCP_SERVER_HOST=127.0.0.1
+   
+   # Incorrect:
+   export MAX_ENGINES=5  # Missing prefix
+   export POOL_MAX_ENGINES=5  # Missing prefix
+   ```
 
-Or use `--transport` flag:
-```bash
-matlab-mcp --transport streamablehttp
-```
+4. **Verify config file isn't overriding:**
+   - If `config.yaml` has explicit values, env vars may not override
+   - Delete `config.yaml` to use env vars only
 
----
+### Blocked Function Not In Blocklist
 
-### Execution Issues
+**Symptoms:**
+- Want to block a function (e.g., `eval`) but it's not in default blocklist
+- Or a legitimate function (e.g., `system`) is blocked and you need to remove it
 
-#### "BlockedFunctionError: Function 'system' is blocked"
+**Likely Causes:**
+- Blocklist configuration is incomplete
+- Default blocklist too strict for your use case
 
-**Symptom:** Code using `system()`, `unix()`, `dos()`, or shell escapes (`!cmd`) fails with BlockedFunctionError
+**Solutions:**
 
-**Likely cause:** Security blocker prevents shell execution to prevent code injection
+1. **Add to blocklist:**
+   ```yaml
+   # config.yaml
+   security:
+     blocked_functions:
+       - system
+       - eval
+       - disp  # New addition
+   ```
 
-**Solution:**
+2. **Remove from blocklist:**
+   ```yaml
+   # config.yaml
+   security:
+     blocked_functions:
+       - system
+       - eval
+       # - disp  # Removed (commented out)
+   ```
 
-1. **Use MATLAB-native alternatives:**
-   | Blocked | Alternative |
-   |---------|-------------|
-   | `system('mkdir foo')` | `mkdir('foo')` |
-   | `system('cp a.txt b.txt')` | `copyfile('a.txt', 'b.txt')` |
-   | `system('ls')` / `!dir` | `dir` / `ls` (MATLAB functions) |
-   | `system('pwd')` | `pwd` (MATLAB function) |
-
-2. **Disable blocker (only for trusted, isolated servers):**
+3. **Disable blocklist entirely** (not recommended):
    ```yaml
    security:
      blocked_functions_enabled: false
    ```
 
-3. **Remove specific functions from blocklist:**
-   ```yaml
-   security:
-     blocked_functions:
-       - eval
-       - evalin
-       - assignin
-       - fopen
-       # Remove 'system' to allow it
-   ```
-
----
-
-#### Job Stuck Running / No Progress Updates
-
-**Symptom:** `get_job_status` returns `"running"` forever or progress_percentage is null
-
-**Likely causes:**
-- MATLAB code has an infinite loop
-- Code is blocked waiting for input
-- Progress reporting not implemented in long job
-- Job timeout is too large
-
-**Solution:**
-
-1. **Cancel the job:**
+4. **View current blocklist:**
    ```bash
-   # Via agent:
-   cancel_job(job_id=...)
-   ```
-   Or restart the server (all jobs will be lost)
-
-2. **Add progress reporting to long MATLAB code:**
-   ```matlab
-   for i = 1:1000000
-       % ... computation ...
-       if mod(i, 10000) == 0
-           mcp_progress(__mcp_job_id__, i/1000000*100, sprintf('Iteration %d', i));
-       end
-   end
-   ```
-
-3. **Reduce `max_execution_time`:**
-   ```yaml
-   execution:
-     max_execution_time: 3600  # 1 hour limit instead of default 24h
+   matlab-mcp --help  # Shows default config with blocked functions
    ```
 
 ---
 
-#### Result Truncated or Saved to File
+## Networking & Security
 
-**Symptom:** `"Truncated: result saved to file"` or output ends abruptly
+### Firewall Blocking Port
 
-**Likely cause:** Result exceeds `max_inline_text_length` (default 50,000 chars) or `large_result_threshold`
+**Symptoms:**
+- Server runs on `http://localhost:8765`
+- Remote client can't connect: "Connection refused"
+- `netstat` shows port is listening but unreachable
 
-**Solution:**
+**Likely Causes:**
+- Windows Firewall or macOS firewall blocking inbound
+- Corporate firewall or proxy
+- Port < 1024 requires admin rights (Windows)
 
-1. **Increase inline limit:**
-   ```yaml
-   output:
-     max_inline_text_length: 100000  # Default 50000
-     large_result_threshold: 50000   # Default 10000 elements
+**Solutions:**
+
+1. **Allow port through Windows Firewall:**
+   ```powershell
+   # Run as Administrator:
+   New-NetFirewallRule -DisplayName "MATLAB MCP" -Direction Inbound `
+     -Action Allow -LocalPort 8765 -Protocol TCP
    ```
 
-2. **Retrieve full result from file:**
-   Use `list_files` to find the file, then `read_data` or `read_script` to fetch it
+2. **Allow through macOS firewall:**
+   - System Preferences → Security & Privacy → Firewall Options
+   - Add `python` to the allowed list
 
-3. **Reduce output in MATLAB code:**
-   ```matlab
-   % Instead of:
-   disp(large_matrix)  % Prints all elements
-   
-   % Use summary:
-   fprintf('Matrix size: %d x %d\n', size(large_matrix));
-   disp(large_matrix(1:5, 1:5));  % First 5x5 block
-   ```
-
----
-
-#### Plotly Figure Conversion Failed
-
-**Symptom:** Plot created but no interactive Plotly JSON returned; only static PNG
-
-**Likely causes:**
-- Figure type not supported by converter (custom graphics, complex overlays)
-- MATLAB plotting toolbox not installed
-- Pillow missing (for PNG fallback)
-
-**Solution:**
-
-1. **Check supported plot types:**
-   - ✓ Line plots, scatter, bar, histogram
-   - ✓ Subplots (grid layout)
-   - ✓ Surface, mesh, image
-   - ✗ Custom graphics, patches with complex properties
-
-2. **Use standard plotting functions:**
-   ```matlab
-   plot(x, y)        % Supported
-   scatter(x, y)     % Supported
-   bar(x, y)         % Supported
-   imagesc(img)      % Supported
-   % patch, line, ... might have limited support
-   ```
-
-3. **Disable Plotly conversion (use static PNG only):**
-   ```yaml
-   output:
-     plotly_conversion: false
-   ```
-
-4. **Install Pillow for image fallback:**
+3. **Use port 80 or 443** (requires admin):
    ```bash
-   pip install Pillow
+   sudo matlab-mcp --port 80 --transport sse
+   ```
+
+4. **Use reverse proxy** (nginx/Apache) to forward traffic:
+   ```nginx
+   server {
+       listen 443 ssl;
+       location / {
+           proxy_pass http://127.0.0.1:8765;
+       }
+   }
+   ```
+
+### Bearer Token Leaked in Config File
+
+**Symptoms:**
+- Warning: `Possible sensitive key 'token' in config section 'server'`
+- Token appears in git history or logs
+- Security audit flags hardcoded credentials
+
+**Likely Causes:**
+- Token stored directly in `config.yaml` instead of env var
+- Config file committed to version control
+- Token logged at startup
+
+**Solutions:**
+
+1. **Use environment variables, not config files:**
+   ```bash
+   export MATLAB_MCP_AUTH_TOKEN="<your-token>"
+   matlab-mcp  # Don't put token in config.yaml
+   ```
+
+2. **Generate a new token:**
+   ```bash
+   matlab-mcp --generate-token
+   # Output: use in MATLAB_MCP_AUTH_TOKEN env var
+   ```
+
+3. **Add config.yaml to .gitignore:**
+   ```bash
+   echo "config.yaml" >> .gitignore
+   git rm --cached config.yaml  # Remove from history
+   ```
+
+4. **Rotate token if compromised:**
+   ```bash
+   matlab-mcp --generate-token  # New token
+   export MATLAB_MCP_AUTH_TOKEN="<new-token>"
+   # Restart server with new token
+   ```
+
+### Server Accessible from Outside Network (Unintended)
+
+**Symptoms:**
+- Server binding to `0.0.0.0` (all interfaces)
+- Anyone on the network can access `/health` and execute MATLAB code
+- No authentication in place
+
+**Likely Causes:**
+- `server.host` set to `0.0.0.0` (broadcast)
+- No bearer token configured
+- SSE endpoint accessible without auth
+
+**Solutions:**
+
+1. **Bind to localhost only:**
+   ```yaml
+   # config.yaml
+   server:
+     host: "127.0.0.1"  # Localhost only
+   ```
+   Or via env var:
+   ```bash
+   export MATLAB_MCP_SERVER_HOST=127.0.0.1
+   ```
+
+2. **Enable bearer token authentication:**
+   ```bash
+   matlab-mcp --generate-token
+   # Copy token to MATLAB_MCP_AUTH_TOKEN env var
+   matlab-mcp --transport sse
+   ```
+
+3. **Use a reverse proxy with authentication:**
+   ```nginx
+   # nginx.conf
+   location / {
+       auth_basic "MATLAB MCP";
+       auth_basic_user_file /etc/nginx/.htpasswd;
+       proxy_pass http://127.0.0.1:8765;
+   }
    ```
 
 ---
 
-### Monitoring & Logging
+## Debugging & Diagnostics
 
-#### Enable Debug Logging
+### Enable Debug Logging
 
-**To diagnose issues, enable debug logging:**
+**To see detailed operation logs:**
 
-```yaml
-server:
-  log_level: "debug"
-```
+1. **Set log level in config:**
+   ```yaml
+   # config.yaml
+   server:
+     log_level: "debug"
+     log_file: "./logs/server.log"  # Optional: write to file
+   ```
 
-Or via environment variable:
-```bash
-export MATLAB_MCP_SERVER_LOG_LEVEL=debug
-matlab-mcp
-```
+2. **Or use environment variable:**
+   ```bash
+   export MATLAB_MCP_SERVER_LOG_LEVEL=debug
+   matlab-mcp --transport sse
+   ```
 
-**Log output will show:**
-- Engine startup/shutdown events
-- Job execution details
-- Code security validation steps
-- Pool acquisition/release
-- Session creation/cleanup
-- All network requests (at DEBUG level)
+3. **Monitor logs in real-time:**
+   ```bash
+   tail -f logs/server.log  # If writing to file
+   ```
 
----
-
-#### Metrics & Health Status
-
-**Check server health in real-time:**
-
-```bash
-# Via MCP tool:
-get_server_health()
-
-# Or via HTTP:
-curl http://localhost:8765/health
-curl http://localhost:8765/metrics
-```
-
-**Health indicators:**
-- `status`: `healthy` | `degraded` | `unhealthy`
-- `pool`: engine utilization percentage
-- `jobs`: active/completed/failed counts
-- `errors`: error rate in last hour
-- `uptime_seconds`: server uptime
-
----
-
-#### Monitoring Dashboard
-
-```bash
-# Open in browser:
-open http://localhost:8766/dashboard  # macOS
-start http://localhost:8766/dashboard # Windows
-firefox http://localhost:8766/dashboard # Linux
-```
-
-Shows live metrics, time-series charts, event log, and error rate.
-
----
-
-## Advanced Diagnostics
+4. **Log levels (in order of verbosity):**
+   - `debug` — Very detailed, includes all decisions
+   - `info` — Normal operation, key events
+   - `warning` — Potential issues, security warnings
+   - `error` — Failures and exceptions
+   - `critical` — Fatal errors only
 
 ### Collect Diagnostic Information
 
-When reporting bugs, include:
-
-1. **Server version:**
-   ```bash
-   pip show matlab-mcp-python
-   ```
-
-2. **Python version:**
-   ```bash
-   python --version
-   ```
-
-3. **MATLAB version:**
-   ```bash
-   matlab -version
-   ```
-
-4. **Debug logs (last 100 lines):**
-   ```bash
-   tail -100 logs/server.log  # If log_file is configured
-   ```
-
-5. **Config file (sanitized):**
-   ```yaml
-   # Remove or redact any tokens or paths
-   server:
-     transport: sse
-   pool:
-     min_engines: 2
-     max_engines: 10
-   # ... rest of config
-   ```
-
-6. **Reproduction steps:**
-   - What MCP client are you using?
-   - What MATLAB code triggered the error?
-   - Does it happen consistently?
-
----
-
-### Test MATLAB Engine Directly
-
-If engine startup fails, test MATLAB directly:
+When reporting a bug, collect this information:
 
 ```bash
-# Start MATLAB
-matlab
+# 1. Server version
+pip show matlab-mcp-python | grep Version
 
-% Inside MATLAB:
-py.sys.version  % Should show Python version
-py.matlab_mcp.pool.engine.EngineState  % Check if module loads
+# 2. Python version
+python --version
+
+# 3. MATLAB version
+matlab -r "version; exit"
+
+# 4. MATLAB Engine API verification
+python -c "import matlab.engine; print(matlab.engine.find_matlab())"
+
+# 5. Config validation
+python -c "from matlab_mcp.config import load_config; load_config()"
+
+# 6. Last 50 lines of logs
+tail -50 logs/server.log > /tmp/server_logs.txt
+
+# 7. System info
+uname -a  # macOS/Linux
+wmic os get osversion  # Windows
+
+# 8. Available disk space
+df -h  # macOS/Linux
+# Windows: dir C: (check free space)
 ```
 
----
+### Inspect Server State
 
-### Verbose Error Tracing
+While server is running:
 
-To see full Python tracebacks:
+1. **Check health endpoint:**
+   ```bash
+   curl http://127.0.0.1:8765/health | python -m json.tool
+   # Shows: uptime, engine count, active jobs, sessions
+   ```
 
-```bash
-# Run with Python verbose flags:
-python -u -m matlab_mcp.server --config config.yaml 2>&1 | tee debug.log
+2. **View metrics dashboard:**
+   - Open browser to `http://127.0.0.1:8766` (if monitoring enabled)
+   - Shows pool utilization, job history, error rate
+
+3. **Check job status:**
+   ```matlab
+   % Inside Claude conversation, ask:
+   % "Show me the pool status"
+   % Server will return current engine availability
+   ```
+
+### Test Connectivity
+
+```mermaid
+graph TD
+    A["Test Checklist"] --> B["Can Python import matlab.engine?"]
+    B -->|Yes| C["Can server start?"]
+    B -->|No| D["Fix MATLAB Engine API installation"]
+    C -->|Yes| E["Can client connect?"]
+    C -->|No| F["Check logs for startup error"]
+    E -->|Yes| G["✓ Server working"]
+    E -->|No| H["Check firewall, host/port config"]
+    H --> I["Enable debug logging"]
+    I --> J["Check logs for connection error"]
 ```
-
-This captures all output including stack traces for exceptions.
 
 ---
 
 ## Still Stuck?
 
-### Where to Get Help
+**If you've tried everything above:**
 
-1. **Check the wiki:**
-   - [Installation Guide](https://github.com/HanSur94/matlab-mcp-server-python/wiki/Installation)
-   - [Configuration Reference](https://github.com/HanSur94/matlab-mcp-server-python/wiki/Configuration)
-   - [Examples](https://github.com/HanSur94/matlab-mcp-server-python/wiki/Examples)
-   - [FAQ](https://github.com/HanSur94/matlab-mcp-server-python/wiki/FAQ)
+1. **Check the project wiki** for more detailed docs:
+   - [github.com/HanSur94/matlab-mcp-server-python/wiki](https://github.com/HanSur94/matlab-mcp-server-python/wiki)
 
-2. **Search GitHub Issues:**
-   - [matlab-mcp-server-python/issues](https://github.com/HanSur94/matlab-mcp-server-python/issues)
-   - Your error might already have a solution
+2. **Search existing GitHub issues:**
+   - [github.com/HanSur94/matlab-mcp-server-python/issues](https://github.com/HanSur94/matlab-mcp-server-python/issues)
+   - Your error may have been reported and resolved
 
-3. **Create a GitHub Issue:**
-   - [New issue](https://github.com/HanSur94/matlab-mcp-server-python/issues/new)
-   - Include diagnostic info from above
-   - Attach sanitized config file and debug logs
+3. **Open a new issue** with:
+   - Error message and symptoms
+   - Your platform (Windows/macOS/Linux) and versions
+   - Config file (redact any tokens)
+   - Debug logs (see "Collect Diagnostic Information" above)
+   - Steps to reproduce
 
-4. **MCP Community:**
-   - [ModelContextProtocol Discord](https://discord.gg/modelcontextprotocol)
-   - Questions about MCP protocol or agent integration
+4. **Join community discussions:**
+   - [Anthropic MCP Community](https://github.com/modelcontextprotocol)
+   - [MATLAB Central File Exchange](https://www.mathworks.com/matlabcentral/fileexchange/)
+
+5. **Contact maintainer:**
+   - Email: hannes.suhr@example.com
+   - GitHub discussions tab for non-urgent questions
 
 ---
 
-## Glossary
-
-| Term | Definition |
-|------|-----------|
-| **MATLAB Engine** | The background MATLAB process that executes code; managed by the pool |
-| **Engine Pool** | The set of active MATLAB engines; scales dynamically from min to max |
-| **Session** | A user's workspace isolation layer; each session has its own temp directory and session ID |
-| **Job** | An async task that executes MATLAB code; returns a job_id for polling |
-| **Transport** | How agents connect: `stdio` (local), `sse` (multi-user, deprecated), or `streamablehttp` (multi-user, preferred) |
-| **Blocklist** | List of dangerous MATLAB functions (e.g., `system`, `eval`) that are blocked for security |
-| **MCP** | Model Context Protocol — the standard for AI agent integrations |
+**Last updated:** 2026-04-03 (v2.0 release)
