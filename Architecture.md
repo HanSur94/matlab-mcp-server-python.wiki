@@ -2,365 +2,412 @@
 
 ## System Overview
 
+The MATLAB MCP Server is a Python-based bridge that exposes MATLAB capabilities to AI agents (Claude, Cursor, Codex CLI, etc.) via the Model Context Protocol. It handles authentication, session isolation, engine pooling, job orchestration, security validation, and result formatting across multiple transport modes.
+
 ```mermaid
 graph TB
-    Agent["AI Agent<br/>(Claude, Cursor, etc.)"]
+    Agent["AI Agent<br/>(Claude, Cursor, Codex CLI)"]
     
-    Agent -->|MCP Protocol<br/>stdio or SSE| Server["MCP Server<br/>(FastMCP)"]
+    subgraph Transport["Transport Layer"]
+        Stdio["stdio<br/>(stdio)"]
+        SSE["SSE<br/>(deprecated)"]
+        StreamableHTTP["Streamable HTTP<br/>(recommended)"]
+    end
     
-    Server -->|Tool calls| ToolImpl["Tool Implementations<br/>Core • Discovery • Files<br/>Jobs • Custom • Admin"]
+    subgraph Auth["Auth Middleware"]
+        BearerAuth["BearerAuthMiddleware<br/>(validates Authorization header)"]
+    end
     
-    ToolImpl --> SecVal["Security Validator<br/>Function blocklist<br/>Filename sanitization"]
+    subgraph MCPServer["MCP Server<br/>(FastMCP 3.2.0)"]
+        Tools["20 Built-in Tools<br/>+ Custom Tools"]
+        SessionMgr["Session Manager<br/>(workspace isolation)"]
+    end
     
-    SecVal --> Executor["Job Executor<br/>Sync/async hybrid<br/>Timeout promotion<br/>Progress injection"]
+    subgraph Execution["Job Execution Layer"]
+        JobExec["Job Executor<br/>(sync/async hybrid)"]
+        JobTracker["Job Tracker<br/>(lifecycle tracking)"]
+        SecurityVal["Security Validator<br/>(code safety)"]
+    end
     
-    Executor --> PoolMgr["Engine Pool Manager<br/>Elastic scaling<br/>Health checks<br/>Proactive warmup"]
+    subgraph Pool["Engine Pool Layer"]
+        PoolMgr["EnginePoolManager<br/>(elastic scaling)"]
+        Engine1["MATLAB Engine 1"]
+        Engine2["MATLAB Engine 2"]
+        EngineN["... Engine N"]
+    end
     
-    PoolMgr --> Engines["MATLAB Engines<br/>Engine 1 • Engine 2 • ... • N"]
+    subgraph Output["Output & Monitoring"]
+        Formatter["Result Formatter<br/>(text, vars, figures)"]
+        PlotlyConv["Plotly Converter<br/>(MATLAB → interactive viz)"]
+        Metrics["Metrics Collector<br/>(SQLite store)"]
+    end
     
-    Executor --> Formatter["Result Formatter<br/>Text • Variables • Figures"]
+    Agent -->|MCP protocol| Transport
+    Transport -->|HTTP/SSE| Auth
+    Auth -->|ASGI| MCPServer
+    Transport -->|stdio| MCPServer
     
-    Formatter --> PlotConv["Plotly Converter<br/>Figure extraction<br/>Style mapping<br/>WebGL optimization"]
+    MCPServer --> JobExec
+    MCPServer --> SessionMgr
     
-    Formatter --> Output["Output<br/>Text • JSON • Images<br/>Thumbnails"]
+    JobExec --> SecurityVal
+    SecurityVal --> JobTracker
+    JobTracker --> PoolMgr
     
-    Output -->|MCP Response| Agent
+    PoolMgr --> Engine1
+    PoolMgr --> Engine2
+    PoolMgr --> EngineN
     
-    style Agent fill:#e1f5ff
-    style Server fill:#fff3e0
-    style ToolImpl fill:#f3e5f5
-    style SecVal fill:#ffebee
-    style Executor fill:#e8f5e9
-    style PoolMgr fill:#fce4ec
-    style Engines fill:#e0f2f1
-    style Formatter fill:#f1f8e9
-    style PlotConv fill:#ede7f6
-    style Output fill:#fff9c4
+    Engine1 -->|code execution| MATLAB["MATLAB Runtime<br/>(R2022b+)"]
+    Engine2 --> MATLAB
+    EngineN --> MATLAB
+    
+    JobExec --> Formatter
+    Formatter --> PlotlyConv
+    PlotlyConv --> Metrics
+    Metrics -->|result| Agent
 ```
 
 ## Major Components
 
-### MCP Server (`src/matlab_mcp/server.py`)
+### 1. Transport Layer
 
-The central orchestrator built on [FastMCP](https://github.com/jlowin/fastmcp). Responsibilities:
+**Responsibility:** Manage protocol-specific communication channels
 
-- Register all 20 built-in tools and dynamically load custom tools from YAML
-- Initialize and wire together all subcomponents (pool, executor, session manager, security validator)
-- Handle server lifecycle events (startup, shutdown, graceful drain)
-- Manage authentication/session context based on transport mode (stdio vs SSE)
-- Optional monitoring dashboard integration
+- **stdio** (single-user, default): Direct stdin/stdout. No auth layer. Used for local development.
+- **SSE** (multi-user, deprecated): Server-Sent Events over HTTP. Marked deprecated as of v2.0; kept for backward compatibility.
+- **Streamable HTTP** (multi-user, recommended): FastMCP 3.2+ native transport at `/mcp` endpoint. Supports multiple concurrent sessions with bearer token auth.
 
-### Engine Pool Manager (`src/matlab_mcp/pool/manager.py`)
+**Key Files:**
+- `src/matlab_mcp/config.py`: `ServerConfig.transport` field (Literal["stdio", "sse", "streamablehttp"])
+- `src/matlab_mcp/server.py`: `main()` function with transport branching logic
 
-Manages a pool of MATLAB engine instances with elastic scaling:
+### 2. Authentication Middleware
 
-- **Min/max engines:** Configurable range (e.g., 2–10 engines)
-- **Proactive warmup:** When utilization exceeds threshold (default 80%), start a new engine before demand peaks
-- **Scale-down:** Engines idle longer than timeout (default 15 min) are terminated, never below `min_engines`
-- **Health checks:** Periodic `1+1` evaluations verify responsiveness; unhealthy engines are automatically replaced
-- **Acquisition queue:** Requests wait in an async FIFO queue when all engines are busy; configurable max queue size
+**Responsibility:** Enforce bearer token auth on HTTP transports (SSE, streamable HTTP)
 
-### Engine Wrapper (`src/matlab_mcp/pool/engine.py`)
+- Validates `Authorization: Bearer <token>` header on every request
+- Returns HTTP 401 with `WWW-Authenticate` header on invalid/missing token
+- Bypasses auth for `/health` endpoint (load balancer health checks)
+- Disabled for stdio transport (no HTTP layer)
+- Token read exclusively from `MATLAB_MCP_AUTH_TOKEN` environment variable at startup
+- Constant-time comparison (`hmac.compare_digest`) prevents timing attacks
 
-Encapsulates a single `matlab.engine` instance with lifecycle and state management:
+**Key Files:**
+- `src/matlab_mcp/auth/middleware.py`: `BearerAuthMiddleware` (pure ASGI class)
+- `src/matlab_mcp/config.py`: `SecurityConfig` (auth configuration)
+- `src/matlab_mcp/server.py`: Middleware wiring and token generation CLI flag
 
-- **State machine:** STOPPED → STARTING → IDLE ↔ BUSY
-- **Lazy initialization:** Engine module only imported on first use (aids testability)
-- **Workspace reset:** Clears variables/functions/paths between sessions for isolation
-- **Background execution:** Supports async code evaluation via thread pool
-- **Health checks:** Self-diagnostic ping; propagates errors to pool for replacement
+### 3. MCP Server
 
-### Job Executor (`src/matlab_mcp/jobs/executor.py`)
+**Responsibility:** Register and route tool calls to implementations
 
-Orchestrates the complete execution lifecycle with hybrid sync/async behavior:
+- FastMCP 3.2.0 instance with 20 built-in tools + dynamic custom tools
+- `@mcp.tool` decorators for tool registration
+- Lifespan management (startup, shutdown hooks)
+- Request context includes session ID, client ID, and MCP protocol state
 
-1. **Job creation:** Registers job in tracker with unique ID
-2. **Engine acquisition:** Waits for available engine from pool
-3. **Context injection:** Injects `__mcp_job_id__`, `__mcp_session_id__`, `__mcp_temp_dir__` into workspace
-4. **Execution:** Starts background MATLAB evaluation
-5. **Timeout decision:**
-   - **Sync path:** Completes within `sync_timeout` (default 30s) → return result inline
-   - **Async path:** Exceeds timeout → return pending status, background task monitors completion
-6. **Result formatting:** Calls `ResultFormatter` to structure output
-7. **Cleanup:** Resets engine workspace, returns to pool
+**Key Files:**
+- `src/matlab_mcp/server.py`: `MatlabMCPServer` state container, tool registration
+- `src/matlab_mcp/tools/*.py`: Tool implementations (core, discovery, files, jobs, admin, monitoring)
+- `src/matlab_mcp/tools/custom.py`: Dynamic tool loading from `custom_tools.yaml`
 
-### Job Tracker (`src/matlab_mcp/jobs/tracker.py`)
+### 4. Session Manager
 
-Thread-safe in-memory registry for job lifecycle:
+**Responsibility:** Isolate workspace per user session
 
-- **CRUD operations:** Create, retrieve, list, cancel jobs by ID
-- **Filtering:** Find jobs by session ID for isolated retrieval
-- **Pruning:** Automatic cleanup of stale terminal jobs after configurable retention period (default 24 hours)
-- **State transitions:** PENDING → RUNNING → COMPLETED/FAILED/CANCELLED
+- Creates unique session ID for each connected agent (HTTP) or uses default (stdio)
+- Per-session temporary directory for file uploads/downloads
+- Workspace variable clearing between sessions (optional, via config)
+- Idle session cleanup after configurable timeout
 
-### Session Manager (`src/matlab_mcp/session/manager.py`)
+**Session Routing:**
+- **stdio:** Single "default" session, shared workspace
+- **HTTP (SSE/streamablehttp):** Session ID from header (`mcp-session-id`) with fallback to `client_id` (FastMCP 3.2+)
 
-Manages per-user session isolation:
+**Key Files:**
+- `src/matlab_mcp/session/manager.py`: `SessionManager` class
+- `src/matlab_mcp/server.py`: `_get_session_id()`, `_get_temp_dir()` methods
 
-- **Unique sessions:** Each session assigned unique ID and isolated temp directory
-- **Activity tracking:** Monitors idle time; sessions timeout after inactivity (default 1 hour)
-- **Capacity limits:** Enforces max concurrent sessions (default 50); evicts least-recently-used on overflow
-- **Cleanup:** Optionally deletes session temp files on expiration
-- **Default session:** stdio transport uses a single synthetic session
+### 5. Job Executor
 
-### Security Validator (`src/matlab_mcp/security/validator.py`)
+**Responsibility:** Orchestrate MATLAB code execution with hybrid sync/async behavior
 
-Pre-execution code inspection and request sanitization:
+1. **Security check:** Scan code for blocked functions (custom, configurable blocklist)
+2. **Context injection:** Add `__mcp_job_id__` and `__mcp_temp_dir__` to workspace
+3. **Execution:** 
+   - Synchronous: Return result immediately if execution completes within `sync_timeout` (default 30s)
+   - Asynchronous: Auto-promote to background job if timeout exceeded; return `job_id` immediately; agent polls for completion
+4. **Progress reporting:** Optional `mcp_progress()` MATLAB helper updates progress files
+5. **Result formatting:** Structure output (stdout, variables, figures, errors) into response
+6. **Cleanup:** Release engine back to pool; delete job metadata after retention period
 
-- **Function blocklist:** Detects dangerous MATLAB functions (system, eval, shell escape, etc.) with smart scanning that ignores string literals and comments
-- **Filename sanitization:** Rejects path-traversal attempts (`../../etc/passwd`) and non-alphanumeric characters
-- **Upload limits:** Enforces maximum file size (default 100MB)
-- **Violation logging:** Records attempts via optional metrics collector
+**Key Files:**
+- `src/matlab_mcp/jobs/executor.py`: `JobExecutor` class
+- `src/matlab_mcp/jobs/models.py`: `Job` dataclass, `JobStatus` enum
+- `src/matlab_mcp/jobs/tracker.py`: `JobTracker` in-memory registry
+- `src/matlab_mcp/matlab_helpers/mcp_progress.m`: Progress file writer (called from MATLAB)
 
-### Result Formatter (`src/matlab_mcp/output/formatter.py`)
+### 6. Engine Pool Manager
 
-Structures raw MATLAB execution results into MCP-compliant response dicts:
+**Responsibility:** Manage lifecycle and availability of MATLAB engine instances
 
-- **Text output:** Truncates long output (default 50KB inline); saves overflow to files
-- **Variable summary:** Extracts type, size, and value preview from workspace query
-- **Figures:** Passes to Plotly converter for interactive JSON generation
-- **Files:** Lists generated files with paths
-- **Errors:** Wraps exception details with helpful formatting
+- **Elastic scaling:** Start with `min_engines` (default 1), scale up to `max_engines` (default 4) under load
+- **Proactive warmup:** When utilization exceeds threshold (default 80%), start new engine before demand spike
+- **Scale-down:** Engines idle >15 min are stopped (down to `min_engines`)
+- **Health checks:** Periodic `1+1` evaluation to detect dead engines; auto-replace
+- **Queue:** Requests wait in async queue when all engines busy (configurable max wait)
 
-### Plotly Converter (`src/matlab_mcp/output/plotly_convert.py`, `plotly_style_mapper.py`)
-
-Converts MATLAB figures to interactive Plotly JSON via a two-stage pipeline:
-
-**MATLAB-side (`mcp_extract_props.m`):**
-- Extracts raw figure properties (axes, line/scatter/bar/surface/heatmap/histogram traces, grid, legend, colormap)
-- Handles multiple layout types: single axes, grid subplots, tiled layouts
-- Detects FastPlot objects for high-resolution streaming data
-
-**Python-side (`plotly_style_mapper.py`):**
-- Maps MATLAB line styles, markers, and colormaps to Plotly equivalents
-- Converts RGB arrays to CSS color strings
-- Computes subplot domains (position fractions)
-- WebGL optimization: Uses WebGL for traces with >10,000 points to prevent browser lag
-
-**Output:**
-- Plotly JSON dict (embeddable in MCP response)
-- Static PNG thumbnail (optional, configurable DPI)
-- Base64 preview for agent display
-
-## Data Flow Diagrams
-
-### Synchronous Execution (Completes Within Timeout)
-
-```mermaid
-sequenceDiagram
-    Agent->>+Server: execute_code("x = magic(3)")
-    Server->>+SecVal: check_blocked_functions()
-    SecVal-->>-Server: OK
-    Server->>+PoolMgr: acquire()
-    PoolMgr-->>-Server: engine_1
-    Server->>+Executor: execute(code, engine_1, session)
-    Executor->>Executor: _inject_job_context()
-    Executor->>+Engine: eval(code, background=True)
-    Engine->>-Executor: Future
-    Executor->>Executor: wait(Future, timeout=30s)
-    Executor->>Executor: _build_result()
-    Executor-->>-Server: {status: "completed", output: "ans = [...]"}
-    Server->>+PoolMgr: release(engine_1)
-    PoolMgr-->>-Server: OK
-    Server-->>-Agent: result
+**Engine States:**
+```
+STOPPED ──start()──> STARTING ──ready──> IDLE ←──release()──┐
+                         │                 │                  │
+                       error          acquire()              busy
+                         │                 ↓                  │
+                         └─────> ERROR   (working)  ──done()──┘
 ```
 
-### Asynchronous Promotion (Timeout Exceeded)
+**Key Files:**
+- `src/matlab_mcp/pool/manager.py`: `EnginePoolManager` class
+- `src/matlab_mcp/pool/engine.py`: `MatlabEngineWrapper` class, `EngineState` enum
+
+### 7. Security Validator
+
+**Responsibility:** Prevent execution of dangerous MATLAB code
+
+- **Function blocklist:** Detects and rejects code containing blocked functions
+  - Default blocklist: `system`, `unix`, `dos`, `!` (shell escape), `eval`, `evalc`, `evalin`, `feval`, `assignin`, `perl`, `python`
+  - Smart parsing: Strips string literals and comments to avoid false positives
+  - Configurable via `security.blocked_functions` in config.yaml
+- **Filename sanitization:** Prevents path traversal in file operations (upload/delete/read)
+- **Upload limits:** Enforces max file size and dataset limits
+
+**Key Files:**
+- `src/matlab_mcp/security/validator.py`: `SecurityValidator` class, `BlockedFunctionError` exception
+
+### 8. Output Formatting & Visualization
+
+**Responsibility:** Structure and visualize execution results
+
+**Text Output:**
+- Truncate large stdout (default 10,000 chars)
+- Save overflow to file and include file path in response
+
+**Variables:**
+- Display type, shape, value summary of workspace variables
+- Truncate large collections (arrays >1000 elements)
+
+**Figures:**
+- Auto-detect MATLAB figures via `gcf()`
+- Extract properties via `mcp_extract_props.m` (MATLAB-side)
+- Convert to interactive Plotly JSON (Python-side)
+- Support line, scatter, bar, histogram, 3D surface, heatmap, image
+- Preserve style: colors, line styles, markers, legends, labels, fonts
+- WebGL rendering for large point clouds (10k+ points)
+
+**Key Files:**
+- `src/matlab_mcp/output/formatter.py`: `ResultFormatter` class
+- `src/matlab_mcp/output/plotly_convert.py`: Load Plotly JSON
+- `src/matlab_mcp/output/plotly_style_mapper.py`: Convert MATLAB styles to Plotly
+- `src/matlab_mcp/matlab_helpers/mcp_extract_props.m`: Extract figure properties
+
+### 9. Monitoring & Metrics
+
+**Responsibility:** Collect system metrics, detect anomalies, provide observability
+
+- **In-memory metrics:** Engine pool status, job counts, error rates, execution times
+- **Persistent storage:** SQLite3 backend for time-series data (24-hour retention default)
+- **Health evaluation:** Classify server status (healthy/degraded/unhealthy) based on thresholds
+- **Dashboard:** Web UI at `/dashboard` with live gauges, time-series charts, event log
+- **Monitoring tools:** MCP tools expose health, metrics, error logs to agents
+
+**Key Files:**
+- `src/matlab_mcp/monitoring/collector.py`: `MetricsCollector` class
+- `src/matlab_mcp/monitoring/store.py`: `MetricsStore` class (SQLite async)
+- `src/matlab_mcp/monitoring/health.py`: `evaluate_health()` function
+- `src/matlab_mcp/monitoring/dashboard.py`: Starlette sub-app with routes
+- `src/matlab_mcp/monitoring/static/`: Dashboard HTML/CSS/JS frontend
+
+## Data Flow: Sync Execution
 
 ```mermaid
 sequenceDiagram
-    Agent->>+Server: execute_code("long_sim(1000000)")
-    Server->>SecVal: check_blocked_functions()
-    SecVal-->>Server: OK
-    Server->>+PoolMgr: acquire()
-    PoolMgr-->>-Server: engine_2
-    Server->>+Executor: execute(code, engine_2, session)
-    Executor->>Executor: _inject_job_context()
-    Executor->>Engine: eval(code, background=True)
-    Engine-->>Executor: Future
-    Executor->>Executor: wait(Future, timeout=30s)
-    Note over Executor: Timeout exceeded!
-    Executor->>Executor: Create background task
-    Executor-->>-Server: {status: "pending", job_id: "j123"}
-    Server-->>-Agent: {status: "pending", job_id: "j123"}
+    agent->>mcp: execute_code("x = magic(3)")
+    mcp->>security: validate code (OK)
+    mcp->>pool: acquire_engine()
+    pool->>engine: is_busy? (no)
+    pool-->>mcp: engine granted
+    mcp->>executor: execute(code, engine, job_id, temp_dir)
+    executor->>executor: inject context (job_id, temp_dir)
+    executor->>engine: eval("x = magic(3)")
+    engine->>matlab: x = magic(3)
+    matlab-->>engine: result (x = 3x3 matrix)
+    engine-->>executor: stdout, vars
+    executor->>formatter: format result
+    formatter-->>executor: response dict
+    executor->>pool: release_engine()
+    pool-->>mcp: engine released
+    mcp-->>agent: {status: "completed", output: "...", variables: {...}}
+```
+
+## Data Flow: Async Promotion
+
+```mermaid
+sequenceDiagram
+    agent->>mcp: execute_code("long_sim = monte_carlo(1e6)")
+    mcp->>security: validate code (OK)
+    mcp->>pool: acquire_engine()
+    pool-->>mcp: engine granted
+    mcp->>executor: execute(code, engine, job_id, temp_dir)
+    executor->>engine: eval(code, background=True)
+    engine->>matlab: long_sim = monte_carlo(1e6) [bg]
+    matlab-->>engine: job_id (continue in background)
+    executor->>tracker: mark job RUNNING
+    executor-->>mcp: {job_id: "j-123", status: "running"}
+    mcp-->>agent: {job_id: "j-123", status: "running"}
     
-    par Background Monitoring
-        Executor->>Engine: future.result()
-        Note over Executor: Still running...
-        Engine->>Engine: Compute progress
-        Engine->>Engine: mcp_progress()
-        Engine-->>Executor: result
-        Executor->>Tracker: mark_completed()
-        Executor->>PoolMgr: release(engine_2)
-    and Agent Poll Loop
-        Agent->>Server: get_job_status("j123")
-        Server-->>Agent: {status: "running", progress: 45%}
-        Note over Agent: Wait 5 seconds
-        Agent->>Server: get_job_status("j123")
-        Server-->>Agent: {status: "running", progress: 90%}
-        Agent->>Server: get_job_result("j123")
-        Server-->>Agent: {status: "completed", output: "..."}
+    par Background Execution
+        engine->>matlab: [job running...]
+        matlab->>matlab: [progress via mcp_progress.m]
+    and Agent Polling
+        agent->>mcp: get_job_status("j-123")
+        mcp->>tracker: query job
+        tracker-->>mcp: {status: "running", progress: 45%}
+        mcp-->>agent: {status: "running", progress: 45%}
+        agent->>mcp: get_job_status("j-123")
+        mcp->>tracker: query job
+        tracker-->>mcp: {status: "running", progress: 90%}
+        mcp-->>agent: {status: "running", progress: 90%}
     end
+    
+    engine->>tracker: mark job COMPLETED
+    agent->>mcp: get_job_result("j-123")
+    mcp->>tracker: query job
+    tracker-->>mcp: {status: "completed", result: {...}}
+    mcp->>pool: release_engine()
+    pool-->>mcp: engine released
+    mcp-->>agent: {status: "completed", result: {...}}
 ```
 
-### Figure Generation and Plotly Conversion
+## Key Design Decisions
+
+### 1. Authentication: Bearer Tokens, Not OAuth
+
+**Decision:** Static bearer tokens in environment variable, constant-time comparison, 401 on invalid
+
+**Rationale:**
+- Agents (Claude Code, Codex CLI, Cursor) natively support `Authorization: Bearer <token>` headers
+- OAuth requires browser redirect → incompatible with CLI agents
+- Corporate firewalls often block callback URLs
+- For internal team tools, static tokens are the MCP spec recommendation
+- Can be rotated by restarting with new `MATLAB_MCP_AUTH_TOKEN`
+
+**Trade-off:** No per-user audit trail (all agents use same token). Mitigated by reverse proxy auth for production.
+
+### 2. Hybrid Sync/Async Execution
+
+**Decision:** Synchronous by default (fast path), auto-promote to async if timeout exceeded
+
+**Rationale:**
+- Agent UX: Immediate results for quick commands (<30s) are better than round-trip latency
+- Resource efficiency: Long jobs don't block the engine pool while waiting
+- Compatibility: Agents can choose sync or async based on expected duration
+
+**Trade-off:** Requires job tracking and polling. Mitigated by simple job tracker and progress reporting.
+
+### 3. Per-Session Temp Directories (HTTP)
+
+**Decision:** Each HTTP session gets isolated temp dir; stdio uses single shared dir
+
+**Rationale:**
+- Prevents accidental file leaks between users
+- Automatic cleanup on session expiration
+- Simplifies file permission model (no per-user MATLAB workspaces)
+
+**Trade-off:** Large files uploaded to one session not visible to another. By design.
+
+### 4. Elastic Engine Pool
+
+**Decision:** Start small (1 engine), scale up to max on demand, scale down when idle
+
+**Rationale:**
+- Reduces resource overhead for light workloads
+- Handles traffic spikes without request loss
+- Proactive warmup avoids cold-start delays
+
+**Trade-off:** Pool startup may delay first request. Mitigated by pre-warming in lifespan hook.
+
+### 5. Streamable HTTP as Primary Remote Transport
+
+**Decision:** Replace SSE with FastMCP 3.2's `/mcp` endpoint; keep SSE deprecated for compat
+
+**Rationale:**
+- SSE is officially deprecated (as of v2.0)
+- Codex CLI only supports streamable HTTP
+- Cleaner protocol (single POST/GET, bidirectional framing via SSE)
+- Built into FastMCP 3.2+ with native session routing
+
+**Trade-off:** Existing SSE integrations need migration guidance. Documented in wiki.
+
+## Component Communication
 
 ```mermaid
-sequenceDiagram
-    Agent->>+Server: execute_code("plot(x,y); ...")
-    Server->>Executor: execute()
-    Executor->>+Engine: eval(code, background=True)
-    Engine->>Engine: Create figure
-    Engine-->>-Executor: result
-    Executor->>Executor: mcp_extract_props(fig)
-    Engine->>Engine: JSON file to temp_dir
-    Executor->>+Formatter: _build_result()
-    Formatter->>+PlotlyConv: load_plotly_json()
-    PlotlyConv->>PlotlyConv: Parse figure_props.json
-    PlotlyConv-->>-Formatter: {data: [...], layout: {...}}
-    Formatter->>+PlotlyMapper: convert_traces()
-    PlotlyMapper->>PlotlyMapper: Map styles, colormaps
-    PlotlyMapper-->>-Formatter: Plotly-formatted traces
-    Formatter->>Formatter: Generate thumbnail
-    Formatter-->>-Executor: {figures: [{plotly_json, png_thumbnail}]}
-    Executor-->>Server: Complete result
-    Server-->>Agent: MCP response with figure
+graph LR
+    Server["MCP Server<br/>(FastMCP)"]
+    SessionMgr["Session Manager"]
+    JobExec["Job Executor"]
+    SecurityVal["Security Validator"]
+    JobTracker["Job Tracker"]
+    PoolMgr["Engine Pool<br/>Manager"]
+    Engine["MATLAB<br/>Engine"]
+    Formatter["Result<br/>Formatter"]
+    Metrics["Metrics<br/>Collector"]
+    
+    Server -->|create/get session| SessionMgr
+    Server -->|validate code| SecurityVal
+    Server -->|execute job| JobExec
+    
+    JobExec -->|create job| JobTracker
+    JobExec -->|acquire/release engine| PoolMgr
+    JobExec -->|format result| Formatter
+    JobExec -->|record metrics| Metrics
+    
+    PoolMgr -->|eval code| Engine
+    JobTracker -->|query status| JobTracker
+    
+    SessionMgr -.->|temp dir path| JobExec
+    SecurityVal -.->|OK/BLOCKED| JobExec
+    Formatter -.->|formatted response| Server
+    Metrics -.->|health data| Server
 ```
 
-## Key Design Decisions and Trade-offs
+## Configuration Flow
 
-### 1. Hybrid Sync/Async Execution
+```
+config.yaml (default values)
+    ↓
+MATLAB_MCP_* environment variables (overrides)
+    ↓
+Pydantic models in config.py
+    ↓
+AppConfig instance in MatlabMCPServer
+    ↓
+Sub-components (pool, executor, sessions, security, monitoring)
+```
 
-**Decision:** Code completes synchronously if done within `sync_timeout`; otherwise auto-promotes to async background job.
+**Key config sections:**
+- `server`: transport, host, port, logging
+- `pool`: min/max engines, health check interval
+- `execution`: sync timeout, workspace isolation
+- `security`: blocked functions, upload limits, code quality
+- `output`: text truncation, Plotly styling
+- `monitoring`: metrics retention, dashboard
+- `session`: idle timeout, max concurrent sessions
+- `hitl` (optional): human-in-the-loop approval gates
 
-**Rationale:**
-- **Speed:** Most queries (simple calculations, data reads) complete quickly; agents get instant feedback
-- **Long jobs:** Simulation, optimization, training doesn't block the pool or agent
-- **Simplicity:** No need for agents to pre-declare async; the system decides transparently
+## Testing Strategy
 
-**Trade-off:**
-- Requires careful tuning of `sync_timeout` per deployment
-- Agents must poll for async results (polling loop overhead)
-- Early timeout assumption (agent might be happy to wait 60s, but we default to 30s)
-
-### 2. Elastic Engine Pool with Proactive Warmup
-
-**Decision:** Start with `min_engines`, scale up to `max_engines` under load, warm up proactively when utilization exceeds threshold.
-
-**Rationale:**
-- **Resource efficiency:** Don't pay for 10 engines if you only use 2 most of the time
-- **Responsiveness:** Proactive warmup (at 80% utilization) avoids queue wait for the next request
-- **Headroom:** Max engines prevents runaway resource consumption
-
-**Trade-off:**
-- Adds complexity (state machine, health checks, warmup timing)
-- Potential false warmups on traffic spikes (wasted engine startup cost)
-- Scale-down delay (15 min idle timeout) can leave unused engines running briefly
-
-### 3. Workspace Isolation Per Session
-
-**Decision:** Run `clear all; fclose all; restoredefaultpath` between sessions to isolate user state.
-
-**Rationale:**
-- **Security:** User B can't access User A's variables or files
-- **Correctness:** Each session starts with a clean slate
-
-**Trade-off:**
-- Loss of workspace context (can't reuse computed values across sessions)
-- Startup delay (restore default path, re-run startup scripts)
-- Requires session-based model (not a shared global workspace)
-
-### 4. Function Blocklist with Smart Scanning
-
-**Decision:** Maintain a blocklist of dangerous functions; strip string literals and comments before scanning.
-
-**Rationale:**
-- **Simple allowlist alternative:** Blocklist is easier to maintain; users can whitelist MATLAB's vast function library
-- **False-positive avoidance:** Comments and strings frequently mention "system", "eval", etc.; smart stripping prevents spurious blocks
-
-**Trade-off:**
-- Incomplete scanning (e.g., dynamically constructed function names via string concatenation bypass the check)
-- Not cryptographically secure (determined attacker can construct obfuscated payloads)
-- Regular maintenance of blocklist as MATLAB evolves
-
-### 5. In-Memory Job Tracker with Periodic Pruning
-
-**Decision:** Store job metadata in memory (Python dict); periodically prune stale terminal jobs.
-
-**Rationale:**
-- **Speed:** O(1) job lookup; no database latency for active jobs
-- **Simplicity:** No database dependency for small deployments
-- **History:** Keep completed jobs for agent query (default 24 hours)
-
-**Trade-off:**
-- **Memory growth:** Long-running servers with high job volume may accumulate memory
-- **No persistence:** Jobs lost on server restart
-- **Scaling limit:** Single-process limitation (can't shard across multiple server instances without shared store)
-
-**Mitigation:** Configurable `job_retention_seconds`; alternative: swap for SQLite-backed store for production.
-
-### 6. Plotly Conversion via Extracted Properties
-
-**Decision:** MATLAB-side extraction of figure properties → Python-side Plotly conversion (two-stage pipeline).
-
-**Rationale:**
-- **No screenshot:** Avoids rendering PNG and extracting features; pure data conversion
-- **Interactive:** Plotly JSON enables zoom, pan, legend toggle in agent UI
-- **Extensible:** Easy to add new plot types by extending `plotly_style_mapper.py`
-
-**Trade-off:**
-- **Incomplete coverage:** Only covers main plot types (line, scatter, bar, surface, heatmap, histogram); custom plot types may not convert
-- **Feature loss:** Advanced MATLAB figure features (custom callbacks, annotations) not represented in Plotly
-- **Complexity:** Two-stage pipeline requires coordination between MATLAB and Python
-
-### 7. SSE Transport Behind Reverse Proxy
-
-**Decision:** Multi-user deployments use SSE (HTTP) behind a reverse proxy; stdio for single-agent/local.
-
-**Rationale:**
-- **Network:** SSE traverses firewalls, NAT, proxies more easily than stdio
-- **Auth:** Reverse proxy handles authentication once; server stays simple
-- **Scalability:** Multiple concurrent agents (each with own session)
-
-**Trade-off:**
-- **Setup complexity:** Requires reverse proxy (nginx, Caddy, Traefik)
-- **Latency:** HTTP overhead vs. stdio's direct pipe
-- **Security responsibility:** Moves authentication burden to operator (server logs warnings if `require_proxy_auth` not set)
-
----
-
-## Component Interactions
-
-### Tool Implementation Modules
-
-Each tool is implemented as a standalone module under `src/matlab_mcp/tools/`:
-
-- **`core.py`**: `execute_code`, `check_code`, `get_workspace`
-- **`jobs.py`**: `get_job_status`, `get_job_result`, `cancel_job`, `list_jobs`
-- **`discovery.py`**: `list_toolboxes`, `list_functions`, `get_help`
-- **`files.py`**: `upload_data`, `delete_file`, `list_files`, `read_script`, `read_data`, `read_image`
-- **`admin.py`**: `get_pool_status`
-- **`custom.py`**: Loader and handler factory for YAML-defined custom tools
-- **`monitoring.py`**: `get_server_metrics`, `get_server_health`, `get_error_log` (if enabled)
-
-Each tool implementation:
-1. Validates inputs (sanitize filenames, check injection patterns)
-2. Delegates to executor/pool/tracker as needed
-3. Calls formatter to structure output
-4. Returns MCP-compliant response dict
-
-### Monitoring & Dashboard (Optional)
-
-If `monitoring.enabled: true`:
-
-- **`MetricsCollector`**: Accumulates counters (jobs/sessions/errors) and maintains ring buffer of execution times
-- **`MetricsStore`** (SQLite): Persists metrics time-series and events for historical queries
-- **`evaluate_health()`**: Assesses server status (healthy/degraded/unhealthy) based on pool utilization, error rates, uptime
-- **`create_monitoring_app()`**: Starlette sub-application exposing `/health`, `/metrics`, `/dashboard` endpoints
-- **Dashboard UI** (HTML/CSS/JS): Real-time charts (Plotly), gauges, event log, time-range selector
-
----
-
-## Summary
-
-The MATLAB MCP Server is a multi-layered system designed for elastic resource management, transparent async promotion, tight security, and extensibility via custom tools. The engine pool handles all complexity; tools focus on MCP protocol details. Monitoring is optional but recommended for production deployments.
+- **Unit tests** (733 tests): Mock MATLAB engine, test each component in isolation
+- **Integration tests** (end-to-end): Start server subprocess, connect real MCP client via HTTP, verify tools
+- **CI/CD**: Linux (Python 3.10, 3.12), Windows (x64), macOS (x86_64, arm64)
+- **Markers**: `@pytest.mark.matlab` (requires MATLAB), `@pytest.mark.integration` (requires live server)
