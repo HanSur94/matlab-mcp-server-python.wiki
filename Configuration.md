@@ -2,7 +2,17 @@
 
 All settings are in `config.yaml` with sensible defaults. Every setting can be overridden via environment variables with the `MATLAB_MCP_` prefix.
 
----
+```mermaid
+graph TD
+    A["config.yaml<br/>(optional)"] -->|load_config| B["AppConfig<br/>Pydantic Model"]
+    C["Environment<br/>Variables<br/>MATLAB_MCP_*"] -->|_apply_env_overrides| B
+    B -->|propagate| D["Server Runtime"]
+    D -->|use| E["Pool Manager"]
+    D -->|use| F["Session Manager"]
+    D -->|use| G["Job Executor"]
+    D -->|use| H["Security Validator"]
+    D -->|use| I["Output Formatter"]
+```
 
 ## Config File Location
 
@@ -12,644 +22,625 @@ The server looks for `config.yaml` in the current working directory by default. 
 matlab-mcp --config /path/to/my_config.yaml
 ```
 
----
+If no config file is found or if the path is `None`, all defaults are used.
 
 ## Environment Variable Overrides
 
-Any configuration value can be overridden via environment variables using the pattern `MATLAB_MCP_<SECTION>_<KEY>`:
+Any configuration value can be overridden via environment variables using the pattern `MATLAB_MCP_<SECTION>_<KEY>`. Environment variables take **priority** over values in `config.yaml`.
 
+### Naming Convention
+
+For nested configuration like `pool.max_engines`:
 ```bash
-export MATLAB_MCP_POOL_MIN_ENGINES=4
-export MATLAB_MCP_POOL_MAX_ENGINES=16
-export MATLAB_MCP_EXECUTION_SYNC_TIMEOUT=60
-export MATLAB_MCP_SERVER_TRANSPORT=streamablehttp
-export MATLAB_MCP_SERVER_PORT=9000
-export MATLAB_MCP_AUTH_TOKEN=your_64_char_hex_token
-export MATLAB_MCP_HITL_ENABLED=true
+export MATLAB_MCP_POOL_MAX_ENGINES=20
 ```
 
-**Environment Variable Naming Convention:**
-- Prefix: `MATLAB_MCP_`
-- Section name (from YAML): `POOL`, `SERVER`, `EXECUTION`, `SECURITY`, `AUTH`, `HITL`, etc.
-- Field name (from YAML): `MIN_ENGINES`, `PORT`, `SYNC_TIMEOUT`, `ENABLED`, etc.
-- Pattern: `MATLAB_MCP_<SECTION>_<KEY>=value`
-- Special case: Boolean values are coerced from `"true"`/`"false"` strings automatically
+For simple boolean values:
+```bash
+export MATLAB_MCP_EXECUTION_WORKSPACE_ISOLATION=false
+export MATLAB_MCP_MONITORING_ENABLED=true
+```
 
-**Note:** Multi-word section names like `custom_tools` cannot be overridden via environment variables. Use the config file for those sections instead.
+For integer values, the string is coerced automatically:
+```bash
+export MATLAB_MCP_SERVER_PORT=9000
+export MATLAB_MCP_EXECUTION_SYNC_TIMEOUT=60
+```
+
+### Examples
+
+```bash
+# Pool scaling
+export MATLAB_MCP_POOL_MIN_ENGINES=4
+export MATLAB_MCP_POOL_MAX_ENGINES=16
+
+# Execution timeouts
+export MATLAB_MCP_EXECUTION_SYNC_TIMEOUT=60
+export MATLAB_MCP_EXECUTION_MAX_EXECUTION_TIME=3600
+
+# Transport mode
+export MATLAB_MCP_SERVER_TRANSPORT=sse
+export MATLAB_MCP_SERVER_PORT=9000
+
+# Security
+export MATLAB_MCP_SECURITY_MAX_UPLOAD_SIZE_MB=500
+
+# Monitoring
+export MATLAB_MCP_MONITORING_ENABLED=false
+
+# Authentication (if using bearer tokens)
+export MATLAB_MCP_AUTH_TOKEN=your_token_here
+```
+
+**Note:** Not all configuration sections support environment variable overrides due to nested structure complexity. Use the config file for complex sections like `custom_tools`, `workspace.default_paths`, and `security.blocked_functions`.
 
 ---
 
-## Full Configuration Reference
+## Configuration Schema
 
 ### Server Configuration
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `server.name` | string | `"matlab-mcp-server"` | Server name reported to MCP clients in capability handshake |
-| `server.transport` | enum | `"stdio"` | Transport mode: `"stdio"` (single local agent), `"sse"` (deprecated—multi-agent over SSE), `"streamablehttp"` (recommended—multi-agent over HTTP) |
-| `server.host` | string | `"127.0.0.1"` | Bind address for HTTP/SSE (no firewall prompts on Windows 10 with loopback). Set to `"0.0.0.0"` for remote agent access (requires firewall exception or reverse proxy with auth). |
-| `server.port` | integer | `8765` | Port for HTTP/SSE transport. Must be >1024 for non-admin deployments. |
-| `server.stateless_http` | boolean | `false` | When `true`, each HTTP request gets its own ephemeral temp directory (no session affinity). Enable for load-balanced deployments where requests may hit different server instances. |
-| `server.log_level` | enum | `"info"` | Logging level: `"debug"`, `"info"`, `"warning"`, `"error"` |
-| `server.log_file` | string | `null` | Log file path. If `null`, logs go to stdout only. Create `./logs/` directory manually if specified. |
-| `server.result_dir` | string | `"./results"` | Directory for saving large result files (>threshold) and execution artifacts. |
-| `server.drain_timeout_seconds` | integer | `300` | Max seconds to wait for running jobs before server shutdown (graceful drain). |
-
-**Transport Selection Guide:**
-
-```mermaid
-graph TD
-    A["Choose Transport"] --> B{Local or Remote?}
-    B -->|Local, single agent| C["stdio"]
-    B -->|Remote or multi-agent| D{HTTP preferred?}
-    D -->|Yes, modern agents| E["streamablehttp (RECOMMENDED)"]
-    D -->|Legacy agents only| F["sse (DEPRECATED)"]
-    
-    C --> C1["✓ No auth needed<br/>✓ No firewall issues<br/>✓ Zero latency<br/>✗ One agent at a time"]
-    E --> E1["✓ Multi-agent support<br/>✓ Stateless mode for scaling<br/>✓ Bearer token auth<br/>✓ Modern MCP standard"]
-    F --> F1["⚠ Deprecated in v2.0<br/>✓ Still functional<br/>✗ No new agent support<br/>✗ Requires reverse proxy for auth"]
-```
-
-**Example Server Configurations:**
-
-```yaml
-# Development: single local agent, stdio
-server:
-  transport: "stdio"
-
-# Multi-user: streamable HTTP with local binding (Windows 10 friendly)
-server:
-  transport: "streamablehttp"
-  host: "127.0.0.1"
-  port: 8765
-
-# Production: streamable HTTP with stateless mode (load-balanced cluster)
-server:
-  transport: "streamablehttp"
-  host: "0.0.0.0"
-  port: 8765
-  stateless_http: true
-```
-
----
+| `server.name` | string | `"matlab-mcp-server"` | Server name reported to MCP clients |
+| `server.transport` | enum | `"stdio"` | Transport mode: `stdio` (single-user, local) \| `sse` (multi-user, deprecated) \| `streamablehttp` (multi-user, modern) |
+| `server.host` | string | `"127.0.0.1"` | Bind address for HTTP/SSE (loopback by default to avoid Windows Firewall UAC; use `"0.0.0.0"` for remote agents) |
+| `server.port` | integer | `8765` | Port for HTTP/SSE endpoint |
+| `server.log_level` | enum | `"info"` | Logging level: `debug` \| `info` \| `warning` \| `error` |
+| `server.log_file` | string | `"./logs/server.log"` | Path to log file (optional; logs to stderr if omitted) |
+| `server.result_dir` | string | `"./results"` | Directory for storing result files and artifacts |
+| `server.drain_timeout_seconds` | integer | `300` | Max seconds to wait for running jobs during graceful shutdown |
 
 ### Pool Configuration
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `pool.min_engines` | integer | `2` | Minimum number of warm MATLAB engines. Pool maintains at least this many, even when idle. |
-| `pool.max_engines` | integer | `10` | Maximum number of engines. Pool never exceeds this. **macOS limit: 4 engines max.** Server logs a warning if configured higher on macOS. |
-| `pool.scale_down_idle_timeout` | integer | `900` | Seconds (900 = 15 min) before idle engines beyond `min_engines` are shut down and released. Reduces resource consumption during idle periods. |
-| `pool.engine_start_timeout` | integer | `120` | Seconds to wait for MATLAB to start a new engine before timeout. Increase if MATLAB startup is slow on your system. |
-| `pool.health_check_interval` | integer | `60` | Seconds between health checks. Server periodically pings engines; unhealthy ones are replaced. |
-| `pool.proactive_warmup_threshold` | float | `0.8` | Utilization ratio (0.0–1.0) above which the pool proactively starts a new engine. Set to `0.8` to start warming when 80% of engines are busy. |
-| `pool.queue_max_size` | integer | `50` | Maximum pending requests in the job queue. Requests beyond this return "pool busy" errors. |
-| `pool.matlab_root` | string or null | `null` | Explicit path to MATLAB installation. If `null`, auto-detection searches standard locations. Set if auto-detection fails or multiple MATLAB versions are installed. |
-
-**Example Pool Configurations:**
-
-```yaml
-# Small deployment (1–2 agents)
-pool:
-  min_engines: 1
-  max_engines: 4
-  health_check_interval: 120
-
-# Large deployment (10+ agents, many long-running jobs)
-pool:
-  min_engines: 4
-  max_engines: 32
-  health_check_interval: 30
-  proactive_warmup_threshold: 0.7
-
-# macOS (respect 4-engine limit)
-pool:
-  min_engines: 1
-  max_engines: 4
-```
-
----
+| `pool.min_engines` | integer | `2` | Minimum MATLAB engines to keep warm at all times |
+| `pool.max_engines` | integer | `10` | Maximum MATLAB engines to scale up to (capped at 4 on macOS due to MATLAB licensing) |
+| `pool.scale_down_idle_timeout` | integer | `900` | Seconds of inactivity before scaling down idle engines (15 min) |
+| `pool.engine_start_timeout` | integer | `120` | Seconds to wait for a MATLAB engine to start |
+| `pool.health_check_interval` | integer | `60` | Seconds between automatic health checks of engines |
+| `pool.proactive_warmup_threshold` | float | `0.8` | Pool utilization ratio (0–1) above which extra engines are pre-warmed |
+| `pool.queue_max_size` | integer | `50` | Maximum pending requests in the acquisition queue |
+| `pool.matlab_root` | string | `null` | Explicit MATLAB installation root (auto-detected if `null`) |
 
 ### Execution Configuration
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `execution.sync_timeout` | integer | `30` | Seconds before MATLAB code is auto-promoted from synchronous to asynchronous execution. If code runs longer than this, the server returns a `job_id` and moves execution to the background. |
-| `execution.max_execution_time` | integer | `86400` | Hard ceiling (seconds, 86400 = 24 hours) for any single job. Jobs exceeding this are forcibly terminated. |
-| `execution.workspace_isolation` | boolean | `true` | Clear workspace between sessions. When `true`, each session starts with a fresh workspace. When `false`, variables persist across jobs in the same session. |
-| `execution.engine_affinity` | boolean | `false` | Pin session to a specific engine. When `true`, a session's jobs always use the same engine (for stateful computations). When `false`, jobs can use any available engine. |
-| `execution.temp_dir` | string | `null` | Base temporary directory for session workspaces. If `null`, uses system temp directory (`/tmp` on Unix, `%TEMP%` on Windows). Per-session subdirectories are created within this path. |
-| `execution.temp_cleanup_on_disconnect` | boolean | `true` | Delete session temporary files when the session ends or times out. Set to `false` to retain temp files for debugging. |
-
-**Example Execution Configurations:**
-
-```yaml
-# Fast, short-lived jobs
-execution:
-  sync_timeout: 10
-  max_execution_time: 3600  # 1 hour
-
-# Long-running simulations
-execution:
-  sync_timeout: 120
-  max_execution_time: 604800  # 7 days
-
-# Stateful computations (reuse engine)
-execution:
-  engine_affinity: true
-  workspace_isolation: false
-```
-
----
+| `execution.sync_timeout` | integer | `30` | Seconds before auto-promoting code to async job execution |
+| `execution.max_execution_time` | integer | `86400` | Hard limit per job in seconds (24 hours) |
+| `execution.workspace_isolation` | boolean | `true` | Clear workspace between sessions (prevents variable leakage) |
+| `execution.engine_affinity` | boolean | `false` | Pin sessions to specific engines for consistency (advanced) |
+| `execution.temp_cleanup_on_disconnect` | boolean | `true` | Delete temporary files when a session ends |
 
 ### Workspace Configuration
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `workspace.default_paths` | list of strings | `[]` | Paths added to MATLAB search path on every engine startup. Use for shared libraries, custom toolboxes, or data directories. |
-| `workspace.startup_commands` | list of strings | `[]` | MATLAB commands executed on engine startup. Examples: `"format long"`, `"tic"`, `"rng(42)"` for seeding randomness. |
+| `workspace.default_paths` | list[string] | `[]` | MATLAB search paths added on engine startup (e.g., shared libraries) |
+| `workspace.startup_commands` | list[string] | `[]` | MATLAB commands run once per engine (e.g., `"format long"`, `"addpath /shared/libs"`) |
 
-**Example Workspace Configuration:**
-
-```yaml
-workspace:
-  default_paths:
-    - "/shared/custom_libs"
-    - "/shared/data"
-    - "/opt/vendor_toolbox"
-  startup_commands:
-    - "format long"
-    - "clear all"
-    - "rng(42)"
-    - "addpath(genpath('/shared/custom_libs'))"
-```
-
----
-
-### Toolboxes Configuration
+### Toolbox Configuration
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `toolboxes.mode` | enum | `"all"` | Filter mode for toolbox discovery: `"whitelist"` (report only listed toolboxes), `"blacklist"` (report all except listed), `"all"` (report all installed toolboxes). |
-| `toolboxes.list` | list of strings | `[]` | Toolbox names to whitelist or blacklist depending on `mode`. |
+| `toolboxes.mode` | enum | `"all"` | Filtering mode: `all` (show all) \| `whitelist` (show only listed) \| `blacklist` (hide listed) |
+| `toolboxes.list` | list[string] | `[]` | Toolbox names to whitelist or blacklist (based on `mode`) |
 
-| Mode | Behavior |
-|------|----------|
-| `whitelist` | Only toolboxes in `list` are reported to agents; all others hidden |
-| `blacklist` | All toolboxes EXCEPT those in `list` are reported |
-| `all` | All installed toolboxes are reported; `list` is ignored |
+### Custom Tools Configuration
 
-**Example Toolboxes Configuration:**
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `custom_tools.config_file` | string | `"./custom_tools.yaml"` | Path to YAML file defining custom MCP tools wrapping MATLAB functions |
 
-```yaml
-# Whitelist: expose only these toolboxes
-toolboxes:
-  mode: "whitelist"
-  list:
-    - "Signal Processing Toolbox"
-    - "Optimization Toolbox"
-    - "Statistics and Machine Learning Toolbox"
-
-# Blacklist: hide proprietary toolboxes
-toolboxes:
-  mode: "blacklist"
-  list:
-    - "Proprietary Toolbox A"
-    - "Proprietary Toolbox B"
-```
-
----
+See [[Custom Tools]] for the full custom tools format and examples.
 
 ### Security Configuration
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `security.blocked_functions_enabled` | boolean | `true` | Master switch for function blocklist. When `false`, all functions are allowed. |
-| `security.blocked_functions` | list of strings | See default list | MATLAB function or operator names that are blocked from execution (e.g., `"system"`, `"!"`, `"eval"`, `"unix"`, `"dos"`). Security validator strips string literals and comments before scanning, so `disp('system')` does not trigger false positives. |
-| `security.max_upload_size_mb` | integer | `100` | Maximum file upload size in MB. `upload_data` tool rejects files larger than this. |
-| `security.require_proxy_auth` | boolean | `false` | When `true` (production SSE deployments), expect reverse proxy to provide authenticated user header. Server logs a warning if this is enabled without actually seeing the header. |
+| `security.blocked_functions_enabled` | boolean | `true` | Enable/disable blocking of dangerous MATLAB functions |
+| `security.blocked_functions` | list[string] | See below | MATLAB functions that cannot be executed |
+| `security.max_upload_size_mb` | integer | `100` | Maximum file upload size in megabytes |
+| `security.require_proxy_auth` | boolean | `false` | For production SSE deployments behind a reverse proxy with auth |
 
-**Default Blocked Functions:**
-
+**Default blocked functions:**
 ```yaml
-security:
-  blocked_functions_enabled: true
-  blocked_functions:
-    - "system"      # Execute system commands
-    - "unix"        # Execute Unix commands
-    - "dos"         # Execute DOS commands
-    - "!"           # System command shorthand
-    - "eval"        # Dynamic code evaluation
-    - "feval"       # Function evaluation
-    - "evalc"       # Evaluate with capture
-    - "evalin"      # Evaluate in workspace
-    - "assignin"    # Assign to workspace
-    - "perl"        # Call Perl
-    - "python"      # Call Python
+security.blocked_functions:
+  - "system"      # Execute shell commands
+  - "unix"        # Execute Unix commands
+  - "dos"         # Execute DOS commands
+  - "!"           # Shell escape operator
+  - "eval"        # Dynamic code execution
+  - "feval"       # Function evaluation
+  - "evalc"       # Code evaluation with capture
+  - "evalin"      # Evaluation in specific workspace
+  - "assignin"    # Variable assignment to other workspaces
+  - "perl"        # Execute Perl commands
+  - "python"      # Execute Python commands
 ```
 
-**Example Security Configurations:**
+The security validator strips string literals and comments before scanning, so `disp('system')` won't trigger a false positive.
 
-```yaml
-# Development: all functions allowed
-security:
-  blocked_functions_enabled: false
-
-# Production: strict blocklist
-security:
-  blocked_functions_enabled: true
-  blocked_functions:
-    - "system"
-    - "eval"
-    - "assignin"
-    - "!"
-  max_upload_size_mb: 50
-  require_proxy_auth: true
-```
-
----
-
-### Authentication Configuration
+### Code Checker Configuration
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `auth.enabled` | boolean | `false` | Master switch for bearer token authentication. Applies only to HTTP/SSE transports; stdio is never authenticated. |
-| `auth.token_env_var` | string | `"MATLAB_MCP_AUTH_TOKEN"` | Environment variable name to read the bearer token from at server startup. Token must be a 64-character hex string or valid JWT. |
+| `code_checker.enabled` | boolean | `true` | Enable the code checking tool |
+| `code_checker.auto_check_before_execute` | boolean | `false` | Run `checkcode` before every execution (adds latency) |
+| `code_checker.severity_levels` | list[string] | `["error", "warning"]` | Which severity levels to report |
 
-**Environment Variable Override:** `MATLAB_MCP_AUTH_TOKEN=<your_token>`
+### Output Configuration
 
-**Generating a Token:**
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `output.plotly_conversion` | boolean | `true` | Convert MATLAB figures to interactive Plotly JSON |
+| `output.static_image_format` | enum | `"png"` | Fallback image format: `png` \| `jpg` \| `svg` |
+| `output.static_image_dpi` | integer | `150` | DPI for static images |
+| `output.thumbnail_enabled` | boolean | `true` | Generate thumbnail images for large figures |
+| `output.thumbnail_max_width` | integer | `400` | Maximum width of thumbnails in pixels |
+| `output.large_result_threshold` | integer | `10000` | Elements threshold — save large arrays to file |
+| `output.max_inline_text_length` | integer | `50000` | Character threshold — save long text output to file |
 
+### Sessions Configuration
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `sessions.max_sessions` | integer | `50` | Maximum concurrent user sessions |
+| `sessions.session_timeout` | integer | `3600` | Seconds of inactivity before session cleanup (1 hour) |
+| `sessions.job_retention_seconds` | integer | `86400` | Duration to keep completed job metadata for polling (24 hours) |
+
+### Monitoring Configuration
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `monitoring.enabled` | boolean | `true` | Enable metrics collection and dashboard |
+| `monitoring.sample_interval` | integer | `10` | Seconds between metric snapshots |
+| `monitoring.retention_days` | integer | `7` | Days to keep historical metrics in SQLite |
+| `monitoring.db_path` | string | `"./monitoring/metrics.db"` | Path to SQLite metrics database |
+| `monitoring.dashboard_enabled` | boolean | `true` | Enable web dashboard at `/dashboard` |
+| `monitoring.http_port` | integer | `8766` | Port for standalone dashboard HTTP server (stdio transport only) |
+
+**Note:** Monitoring requires optional dependencies:
 ```bash
-matlab-mcp --generate-token
+pip install -e ".[monitoring]"     # Install monitoring extras
+# or
+pip install -e ".[dev]"            # Install all dev + monitoring extras
 ```
 
-Outputs a 64-character hex token with shell snippets for POSIX, Windows cmd, and PowerShell:
-
-```
-Generated token:
-a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6a7b8c9d0e1f2
-
-POSIX (bash, zsh, sh):
-  export MATLAB_MCP_AUTH_TOKEN="a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6a7b8c9d0e1f2"
-
-Windows cmd.exe:
-  set MATLAB_MCP_AUTH_TOKEN=a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6a7b8c9d0e1f2
-
-Windows PowerShell:
-  $env:MATLAB_MCP_AUTH_TOKEN="a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6a7b8c9d0e1f2"
-```
-
-**Example Auth Configuration:**
-
-```yaml
-# Development: no auth
-auth:
-  enabled: false
-
-# Production: token from env var
-auth:
-  enabled: true
-  token_env_var: "MATLAB_MCP_AUTH_TOKEN"
-```
-
----
-
-### Human-in-the-Loop (HITL) Configuration
+### HITL (Human-In-The-Loop) Configuration
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `hitl.enabled` | boolean | `false` | Master switch. When `true`, protected operations pause and request human approval via MCP elicitation protocol. |
-| `hitl.protected_functions` | list of strings | `[]` | MATLAB function names that require approval before execution. Examples: `"delete"`, `"rmdir"`, `"system"`. Code is scanned (without string/comment literals) for calls to these functions. |
-| `hitl.protect_file_ops` | boolean | `false` | When `true`, `upload_data` and `delete_file` tools require approval before proceeding. |
-| `hitl.all_execute` | boolean | `false` | When `true`, ALL calls to `execute_code` require approval regardless of function scanning. Useful for high-security environments where every code execution must be audited. |
+| `hitl.enabled` | boolean | `false` | Enable human approval gates for sensitive operations |
+| `hitl.protected_functions` | list[string] | `[]` | Function names requiring manual approval before execution |
+| `hitl.protect_file_ops` | boolean | `false` | Require approval for upload/delete file operations |
+| `hitl.all_execute` | boolean | `false` | Require approval for ALL code execution (overrides `protected_functions`) |
 
-**Example HITL Configurations:**
-
+**Example:**
 ```yaml
-# Development: no HITL
-hitl:
-  enabled: false
-
-# Moderate security: protect dangerous functions
 hitl:
   enabled: true
   protected_functions:
     - "delete"
     - "rmdir"
     - "system"
-    - "eval"
   protect_file_ops: true
-
-# High security: approve all code execution
-hitl:
-  enabled: true
-  all_execute: true
-  protect_file_ops: true
+  all_execute: false
 ```
 
 ---
 
-### Code Checker Configuration
+## Example Configurations
 
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `code_checker.enabled` | boolean | `true` | Enable the `check_code` tool for MATLAB linting. |
-| `code_checker.auto_check_before_execute` | boolean | `false` | Automatically run linting before every `execute_code` call. If warnings are found, return linting results before executing. |
-| `code_checker.severity_levels` | list of strings | `["error", "warning"]` | Which severity levels to report: `"error"`, `"warning"`, `"info"`. |
-
-**Example Code Checker Configuration:**
+### Minimal (Single-User, Local)
 
 ```yaml
-# Default: linting available but not automatic
-code_checker:
-  enabled: true
-  auto_check_before_execute: false
-
-# Strict: auto-lint before every execution
-code_checker:
-  enabled: true
-  auto_check_before_execute: true
-  severity_levels: ["error", "warning"]
-```
-
----
-
-### Output Configuration
-
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `output.plotly_conversion` | boolean | `true` | Automatically convert MATLAB figures to interactive Plotly JSON. Enables agents to request and view plots in their UI. |
-| `output.static_image_format` | enum | `"png"` | Static image format for figure snapshots: `"png"`, `"jpg"`, `"svg"`. |
-| `output.static_image_dpi` | integer | `150` | DPI (dots per inch) for static images. Higher values = larger file sizes but better clarity. |
-| `output.thumbnail_enabled` | boolean | `true` | Generate base64-encoded thumbnails of result images for inline display. |
-| `output.thumbnail_max_width` | integer | `400` | Max width (pixels) for thumbnails while preserving aspect ratio. |
-| `output.large_result_threshold` | integer | `10000` | Element count above which results are saved to a file instead of inlined (avoids huge JSON responses). |
-| `output.max_inline_text_length` | integer | `50000` | Character count above which text output is saved to a file instead of inlined. |
-
-**Example Output Configuration:**
-
-```yaml
-# Default: Plotly conversion + thumbnails
-output:
-  plotly_conversion: true
-  static_image_format: "png"
-  static_image_dpi: 150
-  thumbnail_enabled: true
-  thumbnail_max_width: 400
-
-# High-fidelity: SVG vectors, no size limits
-output:
-  plotly_conversion: true
-  static_image_format: "svg"
-  large_result_threshold: 100000
-  max_inline_text_length: 500000
-```
-
----
-
-### Sessions Configuration
-
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `sessions.max_sessions` | integer | `50` | Maximum concurrent sessions. New session requests beyond this return "max sessions reached" errors. |
-| `sessions.session_timeout` | integer | `3600` | Seconds (3600 = 1 hour) of inactivity before a session is automatically cleaned up and destroyed. |
-| `sessions.job_retention_seconds` | integer | `86400` | Seconds (86400 = 24 hours) to retain completed job metadata before pruning. Enables historical job queries. |
-
-**Example Sessions Configuration:**
-
-```yaml
-# Development: permissive
-sessions:
-  max_sessions: 100
-  session_timeout: 86400  # 24 hours
-
-# Production: strict cleanup
-sessions:
-  max_sessions: 10
-  session_timeout: 1800   # 30 minutes
-  job_retention_seconds: 3600  # 1 hour
-```
-
----
-
-### Monitoring Configuration
-
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `monitoring.enabled` | boolean | `true` | Master switch for metrics collection and health monitoring. When `false`, all monitoring/telemetry is disabled. |
-| `monitoring.sample_interval` | integer | `10` | Seconds between metric samples (pool utilization, engine health, job stats, memory). |
-| `monitoring.retention_days` | integer | `7` | Days to retain historical metrics in SQLite database before cleanup. |
-| `monitoring.db_path` | string | `"./monitoring/metrics.db"` | Path to SQLite database for metrics storage. Directory is created if missing. |
-| `monitoring.dashboard_enabled` | boolean | `true` | Enable the web dashboard at `http://host:port/dashboard` for real-time metrics visualization. |
-
-**Example Monitoring Configuration:**
-
-```yaml
-# Development: all metrics
-monitoring:
-  enabled: true
-  sample_interval: 10
-  retention_days: 30
-  dashboard_enabled: true
-
-# Production: high-frequency sampling, longer retention
-monitoring:
-  enabled: true
-  sample_interval: 5
-  retention_days: 90
-  dashboard_enabled: true
-
-# Minimal: metrics disabled
-monitoring:
-  enabled: false
-```
-
----
-
-### Custom Tools Configuration
-
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `custom_tools.config_file` | string | `null` | Path to YAML file defining custom MATLAB-backed tools. If `null`, no custom tools are loaded. See [[Custom-Tools]] for full format reference. |
-| `custom_tools.auto_reload` | boolean | `false` | When `true`, re-read the custom tools file every `reload_interval` seconds without restarting the server. |
-| `custom_tools.reload_interval` | integer | `60` | Seconds between auto-reload checks (only applies if `auto_reload: true`). |
-
-**Example Custom Tools Configuration:**
-
-```yaml
-# Load custom tools from a file
-custom_tools:
-  config_file: "./custom_tools.yaml"
-  auto_reload: false
-
-# Dynamic reload (development)
-custom_tools:
-  config_file: "./custom_tools.yaml"
-  auto_reload: true
-  reload_interval: 30
-```
-
----
-
-## Complete Example Configuration Files
-
-### Minimal Single-User (stdio)
-
-```yaml
-# Minimal config for a single local agent
 server:
+  name: "matlab-local"
   transport: "stdio"
+  log_level: "info"
 
 pool:
   min_engines: 1
   max_engines: 2
 
+execution:
+  sync_timeout: 30
+  max_execution_time: 3600
+
 security:
   blocked_functions_enabled: true
-
-monitoring:
-  enabled: false
 ```
 
-### Multi-User with Streamable HTTP
+**Run:**
+```bash
+matlab-mcp --config examples/config_minimal.yaml
+```
+
+### Multi-User (Shared Server with HTTP)
+
+```yaml
+server:
+  name: "matlab-shared"
+  transport: "streamablehttp"
+  host: "0.0.0.0"
+  port: 8765
+  log_level: "info"
+  log_file: "./logs/server.log"
+
+pool:
+  min_engines: 4
+  max_engines: 16
+  health_check_interval: 30
+
+execution:
+  sync_timeout: 30
+  max_execution_time: 86400
+  workspace_isolation: true
+  temp_cleanup_on_disconnect: true
+
+security:
+  blocked_functions_enabled: true
+  max_upload_size_mb: 500
+
+monitoring:
+  enabled: true
+  dashboard_enabled: true
+  http_port: 8766
+
+sessions:
+  max_sessions: 100
+  session_timeout: 7200
+```
+
+**Run with auth:**
+```bash
+export MATLAB_MCP_AUTH_TOKEN=$(matlab-mcp --generate-token)
+matlab-mcp --config examples/config_multiuser.yaml
+```
+
+### Production (with HITL approval gates)
 
 ```yaml
 server:
   transport: "streamablehttp"
   host: "127.0.0.1"
   port: 8765
-  log_level: "info"
-
-pool:
-  min_engines: 2
-  max_engines: 8
-  health_check_interval: 60
-
-execution:
-  sync_timeout: 30
-  workspace_isolation: true
-
-security:
-  blocked_functions_enabled: true
-  blocked_functions:
-    - "system"
-    - "eval"
-    - "assignin"
-
-auth:
-  enabled: true
-  token_env_var: "MATLAB_MCP_AUTH_TOKEN"
-
-sessions:
-  max_sessions: 20
-  session_timeout: 3600
-
-monitoring:
-  enabled: true
-  sample_interval: 10
-  dashboard_enabled: true
-```
-
-### Production with HITL and Custom Tools
-
-```yaml
-server:
-  transport: "streamablehttp"
-  host: "0.0.0.0"
-  port: 8765
-  stateless_http: false
   log_level: "warning"
 
 pool:
-  min_engines: 4
+  min_engines: 8
   max_engines: 32
-  proactive_warmup_threshold: 0.7
-  health_check_interval: 30
+  matlab_root: "/opt/matlab/r2024a"
 
 execution:
-  sync_timeout: 120
-  max_execution_time: 604800  # 7 days
   workspace_isolation: true
+  engine_affinity: true
 
 security:
   blocked_functions_enabled: true
-  max_upload_size_mb: 50
-  require_proxy_auth: true
-
-auth:
-  enabled: true
-  token_env_var: "MATLAB_MCP_AUTH_TOKEN"
+  max_upload_size_mb: 1000
 
 hitl:
   enabled: true
   protected_functions:
+    - "system"
+    - "eval"
     - "delete"
     - "rmdir"
-    - "system"
   protect_file_ops: true
-
-sessions:
-  max_sessions: 100
-  session_timeout: 7200
 
 monitoring:
   enabled: true
-  sample_interval: 5
-  retention_days: 90
+  retention_days: 30
   dashboard_enabled: true
+```
 
+---
+
+## Complete Example Configuration File
+
+```yaml
+# ============================================================================
+# MATLAB MCP Server Configuration
+# ============================================================================
+# This is a comprehensive configuration file with all available options
+# and detailed comments. Most values have sensible defaults.
+
+server:
+  # User-facing name for this server instance
+  name: "matlab-mcp-server"
+  
+  # Transport mode:
+  # - stdio: Single-user, local connections (default, zero network overhead)
+  # - sse: Multi-user, Server-Sent Events (deprecated, use streamablehttp)
+  # - streamablehttp: Multi-user, Streamable HTTP/JSON-RPC (recommended)
+  transport: "stdio"
+  
+  # HTTP bind address (for sse/streamablehttp transports)
+  # - "127.0.0.1": Loopback only, no firewall prompts on Windows
+  # - "0.0.0.0": Accept from any network (requires firewall rules)
+  host: "127.0.0.1"
+  
+  # HTTP port (for sse/streamablehttp transports)
+  port: 8765
+  
+  # Logging level: debug | info | warning | error
+  log_level: "info"
+  
+  # Optional log file path (omit to log only to stderr)
+  log_file: "./logs/server.log"
+  
+  # Directory for result files and artifacts
+  result_dir: "./results"
+  
+  # Max seconds to wait for running jobs during graceful shutdown
+  drain_timeout_seconds: 300
+
+# ============================================================================
+pool:
+  # MATLAB engine pool sizing
+  
+  # Always keep this many engines warm (min=1, default=2)
+  min_engines: 2
+  
+  # Never exceed this many engines (macOS capped at 4, default=10)
+  max_engines: 10
+  
+  # Scale down idle engines after this many seconds (default=900, 15 min)
+  scale_down_idle_timeout: 900
+  
+  # Wait up to this many seconds for a MATLAB engine to start (default=120)
+  engine_start_timeout: 120
+  
+  # Check engine health every N seconds (default=60)
+  health_check_interval: 60
+  
+  # Pre-warm engines when pool utilization exceeds this ratio (0.0–1.0, default=0.8)
+  # E.g., if max=10 and threshold=0.8, start warming when 8+ engines are in use
+  proactive_warmup_threshold: 0.8
+  
+  # Max pending acquisition requests before rejecting new code (default=50)
+  queue_max_size: 50
+  
+  # Optional: Explicit MATLAB installation root
+  # (auto-detected if null)
+  matlab_root: null
+
+# ============================================================================
+execution:
+  # Code execution and job orchestration
+  
+  # Seconds before auto-promoting code to async job
+  # (short-running code runs sync; longer code becomes async)
+  sync_timeout: 30
+  
+  # Hard limit per job in seconds (86400 = 24 hours)
+  max_execution_time: 86400
+  
+  # Clear workspace between sessions (prevents cross-user leakage)
+  workspace_isolation: true
+  
+  # Pin sessions to specific engines (advanced feature)
+  engine_affinity: false
+  
+  # Delete temporary files when session ends
+  temp_cleanup_on_disconnect: true
+
+# ============================================================================
+workspace:
+  # MATLAB workspace setup
+  
+  # Paths to add to MATLAB search path on engine startup
+  default_paths:
+    # - "/shared/custom_libs"
+    # - "/shared/data"
+  
+  # MATLAB commands to run once per engine
+  startup_commands:
+    # - "format long"
+    # - "addpath /shared/libs"
+
+# ============================================================================
+toolboxes:
+  # Which MATLAB toolboxes to expose to agents
+  
+  # Mode: all | whitelist | blacklist
+  # - all: Expose all installed toolboxes
+  # - whitelist: Only expose listed toolboxes
+  # - blacklist: Expose all EXCEPT listed toolboxes
+  mode: "all"
+  
+  # Toolbox names (mode-dependent)
+  list: []
+    # - "Signal Processing Toolbox"
+    # - "Optimization Toolbox"
+    # - "Statistics and Machine Learning Toolbox"
+
+# ============================================================================
 custom_tools:
-  config_file: "/etc/matlab_mcp/custom_tools.yaml"
+  # Custom MCP tools wrapping MATLAB functions
+  
+  # Path to YAML file defining custom tools
+  config_file: "./custom_tools.yaml"
+
+# ============================================================================
+security:
+  # Security constraints and blocking
+  
+  # Enable/disable function blocking
+  blocked_functions_enabled: true
+  
+  # MATLAB functions that cannot be executed
+  # (evaluated after string/comment stripping)
+  blocked_functions:
+    - "system"      # Shell commands
+    - "unix"        # Unix commands
+    - "dos"         # DOS commands
+    - "!"           # Shell escape
+    - "eval"        # Dynamic code execution
+    - "feval"       # Function evaluation
+    - "evalc"       # Code evaluation with capture
+    - "evalin"      # Evaluation in other workspace
+    - "assignin"    # Assign to other workspace
+    - "perl"        # Execute Perl
+    - "python"      # Execute Python
+  
+  # Max file upload size in megabytes
+  max_upload_size_mb: 100
+  
+  # For production: set true if SSE is behind auth-providing reverse proxy
+  require_proxy_auth: false
+
+# ============================================================================
+code_checker:
+  # MATLAB code quality checking (checkcode/mlint)
+  
+  # Enable the check_code tool
+  enabled: true
+  
+  # Auto-run checkcode before every execution (adds latency)
+  auto_check_before_execute: false
+  
+  # Report these severity levels: error | warning
+  severity_levels:
+    - "error"
+    - "warning"
+
+# ============================================================================
+output:
+  # Result formatting and visualization
+  
+  # Convert MATLAB figures to interactive Plotly JSON
+  plotly_conversion: true
+  
+  # Fallback static image format: png | jpg | svg
+  static_image_format: "png"
+  
+  # DPI for static images
+  static_image_dpi: 150
+  
+  # Generate thumbnail images
+  thumbnail_enabled: true
+  
+  # Max thumbnail width in pixels
+  thumbnail_max_width: 400
+  
+  # Save large arrays (>N elements) to file instead of inline
+  large_result_threshold: 10000
+  
+  # Save long text output (>N chars) to file instead of inline
+  max_inline_text_length: 50000
+
+# ============================================================================
+sessions:
+  # User session management
+  
+  # Max concurrent sessions
+  max_sessions: 50
+  
+  # Clean up sessions idle for this many seconds (3600 = 1 hour)
+  session_timeout: 3600
+  
+  # Keep completed job metadata for this long (86400 = 24 hours)
+  job_retention_seconds: 86400
+
+# ============================================================================
+monitoring:
+  # Metrics collection and dashboard
+  
+  # Enable metrics and dashboard
+  enabled: true
+  
+  # Seconds between metric snapshots
+  sample_interval: 10
+  
+  # Days to keep historical metrics in SQLite
+  retention_days: 7
+  
+  # Path to SQLite metrics database
+  db_path: "./monitoring/metrics.db"
+  
+  # Enable web dashboard at /dashboard
+  dashboard_enabled: true
+  
+  # Port for standalone dashboard (stdio transport only)
+  http_port: 8766
+
+# ============================================================================
+hitl:
+  # Human-In-The-Loop approval gates
+  # (requires agents to support ctx.elicit() API)
+  
+  # Enable approval gates
+  enabled: false
+  
+  # Function names requiring approval before execution
+  protected_functions: []
+    # - "delete"
+    # - "rmdir"
+    # - "system"
+  
+  # Require approval for file operations (upload/delete)
+  protect_file_ops: false
+  
+  # Require approval for ALL code execution (overrides protected_functions)
+  all_execute: false
 ```
 
 ---
 
-## Architecture: Configuration Validation Flow
+## Configuration Validation
 
-```mermaid
-graph TD
-    A["Config File<br/>config.yaml"] -->|read YAML| B["Raw Dict"]
-    C["Environment Variables<br/>MATLAB_MCP_*"] -->|extract & parse| B
-    B -->|Pydantic models| D["ServerConfig<br/>PoolConfig<br/>SecurityConfig<br/>..."]
-    D -->|validate & coerce| E["AppConfig"]
-    E -->|_apply_env_overrides| F["Final Config<br/>with env vars applied"]
-    F -->|passed to server| G["MatlabMCPServer"]
-    G -->|governs behavior| H["Execution:<br/>pools, auth,<br/>monitoring"]
-    
-    style A fill:#e1f5ff
-    style C fill:#c8e6c9
-    style D fill:#fff9c4
-    style F fill:#f3e5f5
-    style H fill:#fce4ec
+The server validates all configuration on startup:
+
+```bash
+matlab-mcp --config config.yaml
+```
+
+If validation fails, you'll see a clear error message:
+
+```
+Error loading configuration:
+  pool.max_engines=2 is less than pool.min_engines=4
+  
+  Fix: Ensure min_engines <= max_engines
 ```
 
 ---
 
-## Debugging Configuration Issues
+## Troubleshooting Configuration
 
-### Check which config was loaded
+### "Config file not found"
 
-```bash
-matlab-mcp --config ./config.yaml 2>&1 | grep "Loaded config"
-```
-
-### Verify environment variable override
+Make sure `config.yaml` exists in the current directory or pass an explicit path:
 
 ```bash
-export MATLAB_MCP_POOL_MIN_ENGINES=8
-matlab-mcp --config ./config.yaml 2>&1 | grep -i "min_engines"
+matlab-mcp --config /path/to/config.yaml
 ```
 
-### Enable debug logging to see config values
+### Environment variables not taking effect
+
+Check the variable name format: `MATLAB_MCP_<SECTION>_<KEY>` with all uppercase and underscores:
 
 ```bash
-export MATLAB_MCP_SERVER_LOG_LEVEL=debug
-matlab-mcp --config ./config.yaml 2>&1 | grep config
+# Correct:
+export MATLAB_MCP_POOL_MAX_ENGINES=20
+
+# Incorrect (won't work):
+export matlab_mcp_pool_max_engines=20
+export MATLAB_MCP_POOL_MAX_engines=20
 ```
 
-### Validate YAML syntax
+### Pool not scaling up
+
+Check `pool.proactive_warmup_threshold` and ensure it's set to trigger warmup:
 
 ```bash
-python -c "import yaml; yaml.safe_load(open('config.yaml'))" && echo "Valid YAML"
+# Current pool utilization:
+matlab-mcp --transport sse   # then check GET /metrics in dashboard
 ```
+
+If all engines are busy and max is reached, jobs will queue. Increase `max_engines` or `pool.queue_max_size`.
