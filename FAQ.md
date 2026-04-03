@@ -1,41 +1,39 @@
-# MATLAB MCP Server — FAQ
+# FAQ
 
 ## General / Overview
 
-### What is this project?
+### What is the MATLAB MCP Server?
 
-The MATLAB MCP Server is a Python application that bridges MATLAB to any AI agent supporting the Model Context Protocol (MCP). It enables Claude, Cursor, GitHub Copilot, and other MCP-compatible agents to execute MATLAB code, discover toolboxes, read files, and access MATLAB capabilities through a standardized interface.
+The MATLAB MCP Server is a Python-based bridge that connects any MCP-compatible AI coding agent (Claude, Cursor, Copilot, etc.) to MATLAB for code execution. It exposes 20+ built-in tools for running MATLAB code, discovering toolboxes, managing async jobs, handling file operations, and monitoring server health.
 
-**Key value:** Minimal setup — agents connect with just an environment variable (auth token) and a network endpoint; no hardcoded credentials or complex configuration required.
+See the [[Home]] page for a complete feature overview.
 
 ### What MATLAB versions are supported?
 
-**MATLAB 2022b and later** with the MATLAB Engine API for Python installed.
+MATLAB R2022b and later. The MATLAB Engine API for Python must be installed separately from your MATLAB installation. See [[Installation]] for setup instructions.
 
-The Engine API is included with MATLAB but must be installed separately as a Python package. See [[Installation]] for step-by-step instructions by platform.
+### What's the license?
 
-### What are the supported languages?
+The project is open-source under the MIT License. See the repository for details.
 
-The server itself is written in **Python 3.10+**. MATLAB code execution uses the **MATLAB Engine API**. Custom tools and configuration files use **YAML** and **JSON**.
+### Which AI agents are compatible?
 
-### What is the license?
+Any agent supporting the Model Context Protocol (MCP):
+- Claude Desktop
+- Claude Code
+- Cursor
+- GitHub Copilot (with MCP support)
+- Custom agents built with MCP SDKs
 
-This project is open-source. Licensing details are available in the repository's LICENSE file.
+See [[Agent-Onboarding]] for connection examples for each agent.
 
-### Can I use it without MATLAB installed?
+### Can I use this without MATLAB installed?
 
-No — the server requires a local MATLAB installation with the Engine API configured. For testing without MATLAB, run with the `--inspect` flag, which skips engine pool startup.
+No. The server requires a local MATLAB installation with the Engine API. It bridges to real MATLAB engines, not a simulator.
 
-### What AI agents work with this?
+### Can I run it in Docker?
 
-Any agent supporting the Model Context Protocol:
-- **Claude Code** (Anthropic) — via stdio or streamable HTTP
-- **Codex CLI** (Anthropic) — via streamable HTTP (SSE is deprecated)
-- **Cursor** — via stdio or streamable HTTP
-- **GitHub Copilot** — when MCP support is enabled
-- Custom agents built with the [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)
-
-See [[Agent-Onboarding]] for copy-pasteable configuration examples.
+Yes, but MATLAB is not included in the Docker image. You must mount your own MATLAB installation as a volume. See [[Installation]] for Docker setup.
 
 ---
 
@@ -43,379 +41,370 @@ See [[Agent-Onboarding]] for copy-pasteable configuration examples.
 
 ### How do I install the MATLAB Engine API?
 
-The Engine API must be installed separately from your MATLAB installation:
+The process varies by operating system:
 
-**macOS / Linux:**
+**macOS (Intel or Apple Silicon):**
 ```bash
-cd /Applications/MATLAB_R2024a.app/extern/engines/python  # macOS example
-python -m pip install .
+cd /Applications/MATLAB_R2024a.app/extern/engines/python
+pip install .
 ```
 
 **Windows:**
-```cmd
+```batch
 cd "C:\Program Files\MATLAB\R2024a\extern\engines\python"
-python -m pip install .
+pip install .
 ```
 
-Verify the installation:
+**Linux:**
 ```bash
-python -c "import matlab.engine; print('✓ Engine API installed')"
+cd /usr/local/MATLAB/R2024a/extern/engines/python
+pip install .
 ```
 
-See [[Installation]] for detailed platform-specific instructions.
+Replace `R2024a` with your installed MATLAB version. See [[Installation]] for full instructions.
 
-### What's the quickest way to get started?
+### What's the difference between stdio and SSE transports?
 
-1. Install Python 3.10+
-2. Install the MATLAB Engine API (see above)
-3. Install the server:
-   ```bash
-   pip install matlab-mcp-python
-   ```
-4. Generate an auth token:
-   ```bash
-   matlab-mcp --generate-token
-   ```
-5. Start the server (example: streamable HTTP for remote agents):
-   ```bash
-   export MATLAB_MCP_AUTH_TOKEN=<token-from-step-4>
-   matlab-mcp --transport streamablehttp
-   ```
-6. Connect your agent using [[Agent-Onboarding]]
+| Transport | Use Case | Setup | Sessions |
+|-----------|----------|-------|----------|
+| **stdio** (default) | Single agent, local | Simple; no network | 1 default session |
+| **SSE** (deprecated) | Multiple agents, remote | HTTP server behind proxy | Per-session isolation |
+| **Streamable HTTP** | Multiple agents, remote | HTTP server (recommended) | Per-session isolation |
 
-### Should I use stdio or streamable HTTP?
+**Recommendation:** Use stdio for development/local testing. For production deployments with multiple agents, use streamable HTTP transport behind a reverse proxy with authentication.
 
-| **Transport** | **Use Case** | **Setup** |
-|---------------|------------|---------|
-| **stdio** | Single user; agent launches server directly | Simplest; no network config needed |
-| **streamablehttp** | Multiple users; remote agents; corporate deployments | Requires HTTP endpoint; supports concurrent access; recommended for new setups |
-| **SSE** | Legacy; not recommended | Deprecated as of v2.0 — use streamablehttp instead |
+See [[Configuration]] for transport setup details.
 
-**Recommendation:** Start with `--transport stdio` for personal use. Switch to `--transport streamablehttp` when you need multi-user or remote access.
+### How do I set up bearer token authentication?
 
-### How do I configure the server?
-
-Create a `config.yaml` file or use environment variables with the `MATLAB_MCP_*` prefix:
-
-**Via environment variable (simplest for deployment):**
+1. Generate a token:
 ```bash
-export MATLAB_MCP_POOL_MIN_ENGINES=2
-export MATLAB_MCP_POOL_MAX_ENGINES=8
-export MATLAB_MCP_EXECUTION_SYNC_TIMEOUT=60
-matlab-mcp
+matlab-mcp --generate-token
 ```
 
-**Via config file (more control):**
-```yaml
-server:
-  transport: streamablehttp
-  host: 127.0.0.1
-  port: 8765
-
-pool:
-  min_engines: 2
-  max_engines: 8
-
-execution:
-  sync_timeout: 60
-```
-
-See [[Configuration]] for the complete reference.
-
-### Can I run the server in Docker?
-
-Yes. A `docker-compose.yml` is included:
-
+2. Set the environment variable:
 ```bash
-docker-compose up
+export MATLAB_MCP_AUTH_TOKEN=<generated_token>
 ```
 
-**Important:** Docker images do **not** include MATLAB. You must mount your MATLAB installation as a volume. See [[Installation]] for Docker setup details.
+3. When connecting agents, use the token in the `Authorization` header:
+```
+Authorization: Bearer <token>
+```
+
+The `--generate-token` flag prints shell-specific snippets for POSIX, Windows cmd, and PowerShell. No token configuration belongs in `config.yaml` — always use environment variables.
+
+### Can I run on Windows without administrator rights?
+
+Yes. The server binds to `127.0.0.1` by default (localhost only), which does not require Windows Firewall elevation. See [[Windows-Deployment]] for a complete no-admin setup guide.
+
+### How do I deploy to a team?
+
+See [[Windows-Deployment]] (for Windows 10 shared machines) and [[Agent-Onboarding]] (for connecting multiple agents). For production deployments, [[Security]] documents reverse-proxy and authentication best practices.
 
 ---
 
 ## Performance
 
-### How many engines should I allocate?
+### How much memory does the engine pool use?
 
-| **Deployment** | **Recommended** | **Reasoning** |
-|----------------|-----------------|--------------|
-| Personal use | 1–2 | MATLAB is memory-intensive (~500MB–2GB per engine) |
-| Small team (2–5 users) | 2–4 | Balance concurrency and memory usage |
-| Larger shared server | 4–8 (or based on license limits) | Each concurrent user needs an engine; monitor pool utilization |
+Each MATLAB engine process consumes 500 MB–2 GB depending on loaded toolboxes. A pool of 4 engines typically uses 2–8 GB. Configure `pool.min_engines` and `pool.max_engines` based on available memory and concurrent user load.
 
-Check available memory and MATLAB license concurrent-engine limits before increasing `pool.max_engines`.
+### How many engines should I run?
 
-### What if all engines are busy?
+- **Personal use:** 1–2 engines
+- **Small team (2–5 concurrent users):** 2–4 engines
+- **Larger team:** Scale based on concurrent usage and license limits
 
-Requests queue up (configurable via `execution.queue_max_size`, default 50). If the pool hasn't reached `max_engines`, a new engine is started automatically. Requests are served FIFO as engines become available.
+**macOS:** MATLAB limits you to approximately 4 concurrent engines due to OS constraints.
 
-Monitor queue depth via the [[Monitoring-Dashboard]] or the `get_pool_status` tool.
+### Can I scale horizontally (multiple servers)?
 
-### Does running multiple engines slow down my MATLAB?
+Yes. Set `stateless_http: true` in the server config. This disables session state so each request is self-contained — load balancers can route requests to any server instance without sticky sessions.
 
-Each engine is an independent MATLAB process consuming separate memory. Running 4 engines with typical toolboxes uses ~4GB of RAM. No shared-process overhead, but cumulative memory can grow.
+```yaml
+server:
+  transport: streamablehttp
+  stateless_http: true
+```
 
-### How do I optimize for large batch jobs?
+### What happens when all engines are busy?
 
-1. Increase `execution.sync_timeout` (default 30s) so more jobs complete inline without async promotion
-2. Increase `pool.max_engines` to handle more concurrent jobs
-3. Configure `workspace.default_paths` to preload frequently-used toolboxes at startup
-4. Use async jobs (e.g., Monte Carlo simulations) and poll for progress via `get_job_status`
+Requests queue up (configurable `sessions.queue_max_size`, default 50). If the pool hasn't reached `max_engines`, a new engine starts automatically. Requests are served FIFO as engines become available.
 
-### What about network latency for remote agents?
+### How do I optimize execution time for long-running jobs?
 
-Streamable HTTP transport adds ~100–200ms per request due to HTTP round-trip. For multi-step workflows, batch operations when possible (e.g., send multiple MATLAB commands in one `execute_code` call) to reduce round-trips.
+Code exceeding `execution.sync_timeout` (30s default) automatically promotes to async execution. For code that typically takes 1–2 minutes:
+
+```yaml
+execution:
+  sync_timeout: 120  # Increase to 2 minutes
+```
+
+Use the `mcp_progress()` helper to report progress from long jobs:
+
+```matlab
+mcp_progress(__mcp_job_id__, 50, 'Processing step 2 of 4');
+```
+
+See [[Async-Jobs]] for details.
 
 ---
 
 ## Integration
 
-### How do I expose custom MATLAB functions as MCP tools?
+### How do I connect Claude Code?
 
-Use `custom_tools.yaml`:
+See the "Claude Code" section in [[Agent-Onboarding]]. In brief:
 
-```yaml
-tools:
-  - name: analyze_signal
-    function: signal_analysis.analyze
-    description: Analyze a signal (FFT, filtering)
-    parameters:
-      signal:
-        type: array
-        description: Input signal samples
-      sample_rate:
-        type: number
-        default: 1000
-    return:
-      type: object
-      description: FFT magnitude and frequencies
+1. Ensure the server is running with `--transport streamablehttp`
+2. In Claude Code settings, add the MCP server configuration:
+```json
+{
+  "name": "matlab-mcp",
+  "url": "http://localhost:8765/mcp",
+  "auth": {
+    "type": "bearer",
+    "token": "${MATLAB_MCP_AUTH_TOKEN}"
+  }
+}
 ```
 
-The function `signal_analysis.analyze` becomes a first-class MCP tool. Agents can call it directly without writing MATLAB code.
+3. Set the environment variable:
+```bash
+export MATLAB_MCP_AUTH_TOKEN=<your_token>
+```
 
-See [[Custom-Tools]] for detailed schema documentation and examples.
+### How do I connect Cursor?
 
-### Can I use this with CI/CD pipelines?
+See the "Cursor" section in [[Agent-Onboarding]]. Cursor supports both stdio (local) and HTTP (remote) configurations in `.cursor/mcp_config.json`:
 
-Yes. Example: Run MATLAB tests via GitHub Actions:
+```json
+{
+  "mcpServers": {
+    "matlab": {
+      "command": "python",
+      "args": ["-m", "matlab_mcp", "--transport", "stdio"],
+      "env": {
+        "MATLAB_MCP_AUTH_TOKEN": "<token>"
+      }
+    }
+  }
+}
+```
+
+### How do I connect Codex CLI?
+
+See the "Codex CLI" section in [[Agent-Onboarding]]. Codex CLI connects via HTTP with bearer token auth:
+
+```bash
+export MCP_SERVER_URL=http://localhost:8765/mcp
+export MCP_AUTH_TOKEN=<your_token>
+codex-cli --mcp-server $MCP_SERVER_URL --mcp-auth-header "Authorization: Bearer $MCP_AUTH_TOKEN"
+```
+
+### How do I integrate with GitHub Actions or CI/CD?
+
+The server supports environment variable overrides for all config values. Example GitHub Actions workflow:
 
 ```yaml
-- name: Run MATLAB tests
+- name: Run MATLAB via MCP
   env:
-    MATLAB_MCP_AUTH_TOKEN: ${{ secrets.MCP_TOKEN }}
+    MATLAB_MCP_AUTH_TOKEN: ${{ secrets.MATLAB_MCP_TOKEN }}
   run: |
-    matlab-mcp --inspect --transport stdio < test_script.m
+    python -m matlab_mcp --transport stdio &
+    # Agent connects and runs MATLAB code
 ```
 
-The `--inspect` flag skips MATLAB engine pool startup; use stdio for direct process I/O.
+### Can I use custom MATLAB functions as tools?
 
-### How do I deploy to production (shared server)?
-
-1. **Start the server with authentication:**
-   ```bash
-   export MATLAB_MCP_AUTH_TOKEN=$(matlab-mcp --generate-token)
-   matlab-mcp --transport streamablehttp
-   ```
-
-2. **Put it behind a reverse proxy (nginx example):**
-   ```nginx
-   location /mcp {
-     proxy_pass http://localhost:8765/mcp;
-     proxy_set_header Authorization "Bearer $http_x_mcp_token";
-   }
-   ```
-
-3. **Distribute the token to your team via secure channels** (1Password, AWS Secrets Manager, etc.)
-
-4. **Configure each agent** to use the shared endpoint and token. See [[Agent-Onboarding]].
-
-5. **Monitor** via the dashboard at `http://localhost:8766/dashboard` (if monitoring is enabled).
-
-### What reverse proxy settings do I need?
-
-**Required headers:**
-- `Authorization: Bearer <token>` — forwarded to the `/mcp` endpoint
-- `Content-Type: application/json` — request content type
-- `Accept: application/json` — response content type
-
-**Optional:**
-- `X-Forwarded-For` — log the original client IP
-- `X-Forwarded-Proto` — preserve HTTPS scheme
-
-**Timeout recommendations:**
-- Connect timeout: 5 seconds
-- Read timeout: 300 seconds (for long MATLAB jobs)
-- Write timeout: 300 seconds
-
----
-
-## Architecture & Concepts
-
-### How does async execution work?
-
-1. **Inline execution (≤ `sync_timeout`):** Code completes in the same request; result returned immediately.
-2. **Async promotion (> `sync_timeout`):** Code is promoted to a background job; agent receives a `job_id` immediately and can poll for completion.
-3. **Progress tracking:** Use `mcp_progress()` in MATLAB to update progress, readable via `get_job_status`.
-
-Example MATLAB progress:
-```matlab
-for i = 1:100
-    % ... computation ...
-    mcp_progress(__mcp_job_id__, i, sprintf('Completed %d%%', i));
-end
-```
-
-The agent polls `get_job_status` and reads the progress percentage.
-
-See [[Async-Jobs]] for detailed mechanics and examples.
-
-### What happens to files I upload?
-
-Files are stored in a **per-session temporary directory** (`/tmp/matlab_mcp/<session_id>` on Unix, `%TEMP%\matlab_mcp\<session_id>` on Windows). They persist for the duration of the session (default idle timeout: 1 hour). After cleanup, files are deleted.
-
-To retrieve results, use `read_image`, `read_data`, or `read_script` tools to fetch files as base64 or plain text.
-
-### Are user sessions isolated?
-
-**Yes.** By default (`workspace_isolation: true`):
-- Each session gets its own temporary directory
-- Each session's MATLAB workspace is cleared between executions: `clear all; clear global; clear functions; fclose all; restoredefaultpath`
-- Sessions do **not** interfere with each other
-
-### Can I visualize MATLAB plots?
-
-**Yes.** MATLAB figures are automatically converted to interactive Plotly JSON. Supported plot types:
-- Line plots
-- Scatter plots
-- Bar charts
-- Histograms
-- 3D surfaces
-- Heatmaps / image plots
-
-A static PNG fallback is generated for custom graphics. See [[Examples]] for plotting examples.
-
----
-
-## Security
-
-### Is it safe to expose over the network?
-
-**For HTTP transports (streamablehttp / SSE):**
-
-1. **Always** put the server behind a reverse proxy with additional authentication (OAuth, mTLS, etc.)
-2. **Always** use HTTPS in production (reverse proxy terminates TLS)
-3. **Enable bearer token auth** via `MATLAB_MCP_AUTH_TOKEN`
-4. **Default bind address is `127.0.0.1`** (loopback only) — if you need remote access, explicitly bind to `0.0.0.0` and document the firewall rule requirement
-
-**For stdio transport:**
-- Inherently safe; only the local agent process can execute code
-
-### What MATLAB functions are blocked?
-
-The security validator blocks **11 dangerous functions** by default:
-- `system()`, `unix()`, `dos()` — shell escape (blocked everywhere)
-- `eval()`, `evalc()`, `evalin()` — dynamic code execution
-- `feval()` — indirect function calls (optional, can be unblocked)
-- `assignin()` — write to caller's workspace
-- `python()`, `perl()` — shell escape to other languages
-- `!` — shell escape operator
-
-You can customize the blocklist in `config.yaml`:
+Yes. Define them in a `custom_tools.yaml` file:
 
 ```yaml
-security:
-  blocked_functions:
-    - system
-    - eval
-    - feval  # optional
+custom_tools:
+  - name: signal_filter
+    function: "signal_processing.filter_signal"
+    parameters:
+      input_file: {type: "string", description: "Input .wav file"}
+      cutoff_hz: {type: "float", description: "Cutoff frequency"}
+    returns: "Filtered signal and spectogram"
 ```
 
-See [[Security]] for the complete list and rationale.
+See [[Custom-Tools]] for full syntax and examples.
 
-### Can agents read sensitive files from my machine?
+### How do I set up monitoring and metrics?
 
-No, with the default `security.upload_max_bytes` limit (50MB). MATLAB code runs in an isolated workspace with filesystem access limited to the session's temporary directory. Reading files outside that directory requires explicit MATLAB code (`fileread()`, `load()`, etc.); it's not automatic.
+Monitoring is enabled by default. Access the dashboard at:
+```
+http://localhost:8766/dashboard  (stdio transport)
+http://localhost:8765/dashboard  (HTTP transport)
+```
 
-### What if I need per-user access control?
+Customize with:
 
-Out of scope for v2.0. Recommended approaches:
-1. **Per-agent token rotation:** Generate unique tokens for each user/agent; maintain a whitelist
-2. **Reverse proxy scoping:** Map reverse proxy auth headers to MATLAB user IDs; pass via custom headers
-3. **Per-user MATLAB sessions:** Future enhancement — one engine pool per user (tracked as v2.1 feature)
+```yaml
+monitoring:
+  enabled: true
+  sample_interval: 10  # Seconds between samples
+  retention_days: 7    # Keep 7 days of history
+  dashboard_enabled: true
+```
+
+The dashboard shows real-time engine pool utilization, job throughput, execution time percentiles, error rates, and event logs. See [[Architecture]] for the monitoring stack.
+
+---
+
+## Architecture & Internals
+
+### How does async job execution work?
+
+By default, code runs synchronously and returns immediately. If execution exceeds `execution.sync_timeout` (30s default), the server automatically:
+
+1. Returns a `job_id` to the agent
+2. Continues running the code in the background
+3. Allows the agent to poll `get_job_status(job_id)` for progress
+4. Returns the full result via `get_job_result(job_id)` when complete
+
+See [[Async-Jobs]] for examples and configuration.
+
+### How is the workspace isolated between sessions?
+
+When `execution.workspace_isolation: true` (default), each session has a dedicated temp directory and workspace:
+
+```matlab
+clear all
+clear global
+clear functions
+fclose all
+restoredefaultpath
+```
+
+This prevents state from leaking between users or agents.
+
+### What security measures are in place?
+
+The server enforces:
+
+- **Function blocklist:** Blocks `system()`, `eval()`, `unix()`, `dos()`, `!` and 7 other dangerous functions by default
+- **Filename sanitization:** Prevents path traversal in upload paths
+- **Upload size limits:** Configurable per-file size cap (default 100 MB)
+- **Bearer token auth:** On HTTP transports (stdio has no auth)
+- **Session isolation:** Workspaces cleared between sessions
+
+See [[Security]] for the full security architecture.
+
+### How are MATLAB figures converted to interactive plots?
+
+The server uses a three-stage pipeline:
+
+1. **MATLAB-side (`mcp_extract_props.m`):** Extracts figure properties (lines, surfaces, axes labels, colors)
+2. **Python-side (`plotly_style_mapper.py`):** Converts MATLAB styles to Plotly equivalents (line styles, markers, colormaps)
+3. **Python-side (`formatter.py`):** Builds a Plotly JSON response + static PNG
+
+Agents receive interactive JSON suitable for web display + a PNG fallback.
+
+See [[Architecture]] for the full data flow.
 
 ---
 
 ## Troubleshooting
 
-### Server won't start — "RuntimeError: cannot find MATLAB engine"
+### Server won't start — MATLAB Engine initialization hangs
 
-The MATLAB Engine API is not installed or not found on `PYTHONPATH`. Run:
-```bash
-python -c "import matlab.engine; print('✓ OK')"
-```
-
-If this fails, reinstall the Engine API. See [[Installation]].
-
-### All engines are stuck / hanging
-
-This can happen on network-mapped drives or under high load. Restart the server:
-```bash
-pkill -f "matlab-mcp"  # or Ctrl+C
-matlab-mcp  # restart
-```
-
-To reduce hang risk, disable network drive access to MATLAB and ensure sufficient disk I/O.
-
-### Connection refused when remote agent tries to connect
-
-Check:
-1. Server is running: `curl -i http://localhost:8765/health`
-2. Server is bound to the correct interface: Check log output for "HTTP endpoint" or "listening on 0.0.0.0:8765"
-3. Firewall is not blocking port 8765: `sudo ufw allow 8765` (Linux) or Windows Firewall rules
-4. Bearer token is being sent: `curl -H "Authorization: Bearer <token>" http://localhost:8765/health`
-
-### Bearer token rejected (401 Unauthorized)
-
-Verify the token environment variable:
-```bash
-echo $MATLAB_MCP_AUTH_TOKEN  # should print a 64-character hex string
-```
-
-If empty, generate one:
-```bash
-matlab-mcp --generate-token
-```
-
-Restart the server with the new token set.
-
-### Plots are not converting to Plotly
-
-Plots may fall back to static PNG if:
-- The figure uses custom graphics objects not recognized by the converter
-- Plotly schema validation fails (malformed JSON)
-
-Check `config.output.plotly_threshold` (default 10MB) — very large figures are not converted. Reduce figure complexity or increase the threshold.
-
-### Out of memory errors
-
-Each MATLAB engine consumes 500MB–2GB. Reduce `pool.max_engines` or increase system RAM.
+This often happens on network-mapped drives. Add a timeout:
 
 ```bash
-free -h  # Linux
-vm_stat  # macOS
+timeout 10 matlab-mcp --transport stdio
 ```
+
+Or move the config and temp directories to a local drive.
+
+### Agent connection fails with HTTP 401
+
+1. Verify the auth token is set:
+```bash
+echo $MATLAB_MCP_AUTH_TOKEN
+```
+
+2. For HTTP transports, ensure the `Authorization: Bearer <token>` header is present in agent config
+
+3. Check the server log:
+```bash
+matlab-mcp --log-level debug
+```
+
+### Plots are blank or show as PNG fallback
+
+This usually means the MATLAB figure conversion failed. Check:
+
+1. Is the code creating a figure without calling `clf` or `close`?
+2. Are all plot types supported? (Lines, scatter, bar, histogram, surface, image are fully supported; custom graphics may fall back to PNG)
+3. Check the server log for conversion errors
+
+### "Blocked function" error when code should be allowed
+
+The security validator strips string literals and comments before scanning. If a false positive occurs:
+
+1. List currently blocked functions:
+```yaml
+security:
+  blocked_functions_enabled: true
+```
+
+2. To disable a specific function from the blocklist, edit `security.blocked_functions` in config
+
+3. To disable all blocking temporarily:
+```bash
+export MATLAB_MCP_SECURITY_BLOCKED_FUNCTIONS_ENABLED=false
+```
+
+### Async jobs stick in "RUNNING" status
+
+This usually indicates the MATLAB engine crashed. Check:
+
+1. The server log for engine startup errors
+2. MATLAB for errors in the code itself
+3. Call `cancel_job(job_id)` to clean up stale jobs
+4. Restart the server to reset the engine pool
+
+### "Max sessions exceeded" error
+
+The default limit is 10 concurrent sessions. Adjust in config:
+
+```yaml
+sessions:
+  max_sessions: 50  # Increase limit
+```
+
+See [[Configuration]] for other session tuning options.
 
 ---
 
-## FAQ Links
+## Development
 
-- **[[Installation]]** — Detailed setup by platform (Windows, macOS, Linux, Docker)
-- **[[Configuration]]** — Complete `config.yaml` reference
-- **[[Agent-Onboarding]]** — MCP connection configs for Claude Code, Codex CLI, Cursor
-- **[[Security]]** — Security architecture and best practices
-- **[[Async-Jobs]]** — How async execution works; progress reporting
-- **[[Custom-Tools]]** — Expose custom MATLAB functions as MCP tools
-- **[[Examples]]** — Ready-to-run code examples
-- **[[Architecture]]** — System design and component overview
-- **[[MCP-Tools-Reference]]** — All 20 MCP tool signatures and behaviors
+### How do I run tests?
+
+```bash
+pip install -e ".[dev]"
+pytest tests/ -v
+```
+
+Tests use a mock MATLAB engine — no real MATLAB installation required for testing.
+
+### How do I add a new MCP tool?
+
+1. Create the implementation in `src/matlab_mcp/tools/`
+2. Register it in `server.py` with the `@mcp.tool()` decorator
+3. Write tests in `tests/test_tools_*.py`
+4. Document it in [[MCP-Tools-Reference]]
+
+### How do I contribute?
+
+1. Fork the [GitHub repository](https://github.com/HanSur94/matlab-mcp-server-python)
+2. Create a feature branch
+3. Commit with conventional commit messages (`feat:`, `fix:`, `docs:`)
+4. Open a pull request
+
+See `CONTRIBUTING.md` in the repository for detailed guidelines.
+
+```
